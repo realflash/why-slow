@@ -148,38 +148,6 @@ fn build_ui(app: &Application, state: Rc<RefCell<AppState>>) {
     });
     box_.append(&end_btn);
 
-    let top_label = gtk4::Label::builder()
-        .label("")
-        .halign(gtk4::Align::Start)
-        .wrap(true)
-        .margin_top(6)
-        .margin_bottom(4)
-        .build();
-    let top_label_clone = top_label.clone();
-    let top_state = state.clone();
-    glib::timeout_add_seconds_local(2, move || {
-        let state = top_state.borrow();
-        let tp = state.top_process.borrow().clone();
-        drop(state);
-        if let Some(info) = tp {
-            let (desc, safety) =
-                crate::core::model::describe_top_process(&info.name, &info.binary_path);
-            let color = match safety.as_str() {
-                "unsafe" => "red",
-                "caution" => "orange",
-                _ => "green",
-            };
-            top_label_clone.set_markup(&format!(
-                "<span color=\"{}\" size=\"small\">{}</span>",
-                color, desc
-            ));
-        } else {
-            top_label_clone.set_label("");
-        }
-        glib::ControlFlow::Continue
-    });
-    box_.append(&top_label);
-
     // Store end button ref so rebuild_charts can enable/disable it.
     let end_btn_clone = end_btn.clone();
     let end_state_cb = state.clone();
