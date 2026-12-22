@@ -6,6 +6,7 @@ edition = "2021"
 [dependencies]
 gtk4 = "0.8"
 glib = "0.19"
+gdk4 = "0.8"
 rusqlite = { version = "0.31", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 cairo-rs = "0.19"

@@ -873,6 +873,7 @@ name = "why-slow"
 version = "0.1.0"
 dependencies = [
  "cairo-rs",
+ "gdk4",
  "glib",
  "gtk4",
  "libc",

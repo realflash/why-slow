@@ -2,6 +2,7 @@ use crate::core::db::DefinitionsDb;
 use crate::core::model::{Smoother, TopProcessInfo, warning_message, AlertState, PieChartData, ProcessCategory, Settings};
 use crate::platform::linux::proc::ProcessScanner;
 use gtk4::{prelude::*, Application, ApplicationWindow, DrawingArea, GestureClick, MessageDialog, MessageType, ButtonsType, ResponseType};
+use gdk4 as gdk;
 use libc;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -19,6 +20,8 @@ pub struct AppState {
     pub smoothers: Rc<RefCell<HashMap<String, Smoother>>>,
     /// Which chart is expanded in drilldown view (None = three-pie view).
     pub drilldown_target: Rc<RefCell<Option<String>>>,
+    /// Whether data collection is paused (frozen on last average).
+    pub paused: Rc<RefCell<bool>>,
 }
 
 pub fn run(app_state: Rc<RefCell<AppState>>) {
@@ -41,6 +44,17 @@ fn build_ui(app: &Application, state: Rc<RefCell<AppState>>) {
         .default_width(state.borrow().settings.borrow().window_width)
         .default_height(state.borrow().settings.borrow().window_height)
         .build();
+
+    // CSS for alert tiles: pink background when a resource chart is busy.
+    let css = gtk4::CssProvider::new();
+    css.load_from_data(
+        ".alert-tile { background-color: rgba(1.0, 0.85, 0.85, 0.6); border-radius: 6px; }",
+    );
+    gtk4::StyleContext::add_provider_for_display(
+        &gdk::Display::default().expect("display"),
+        &css,
+        gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
+    );
 
     let box_ = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
@@ -107,6 +121,20 @@ fn build_ui(app: &Application, state: Rc<RefCell<AppState>>) {
         window_quit.close();
     });
     menu_box.append(&quit_btn);
+
+    // Pause/Resume menu item.
+    let pause_state = state.clone();
+    let pause_btn = gtk4::Button::with_label("Pause");
+    pause_btn.set_halign(gtk4::Align::Start);
+    let pause_btn_clone = pause_btn.clone();
+    pause_btn.connect_clicked(move |_| {
+        let mut st = pause_state.borrow_mut();
+        let currently_paused = *st.paused.borrow();
+        *st.paused.borrow_mut() = !currently_paused;
+        let new_label = if !currently_paused { "Resume" } else { "Pause" };
+        pause_btn_clone.set_label(new_label);
+    });
+    menu_box.append(&pause_btn);
 
     let end_btn = gtk4::Button::with_label("End Top Process");
     end_btn.set_halign(gtk4::Align::Start);
@@ -221,14 +249,16 @@ fn build_ui(app: &Application, state: Rc<RefCell<AppState>>) {
 
     glib::timeout_add_seconds_local(2, move || {
         let mut state = state_r.borrow_mut();
-        rebuild_charts(&mut state);
-        {
-            let charts = state.charts.borrow();
-            update_warn(&wp_r, &charts[0]);
-            update_warn(&wm_r, &charts[1]);
-            update_warn(&ws_r, &charts[2]);
+        if !*state.paused.borrow() {
+            rebuild_charts(&mut state);
+            {
+                let charts = state.charts.borrow();
+                update_warn(&wp_r, &charts[0]);
+                update_warn(&wm_r, &charts[1]);
+                update_warn(&ws_r, &charts[2]);
+            }
         }
-        // Update drilldown visibility: show only the expanded chart, hide others.
+        // Update drilldown visibility regardless of pause state.
         let target = state.drilldown_target.borrow().clone();
         drop(state);
         processor_col.set_visible(target.as_ref().map_or(true, |t| t == "Processor"));
@@ -271,6 +301,24 @@ fn build_ui(app: &Application, state: Rc<RefCell<AppState>>) {
         proc_area.queue_draw();
         mem_area.queue_draw();
         stor_area.queue_draw();
+
+        // Toggle pink alert-tile CSS class on each chart column.
+        let state_guard = state_r.borrow();
+        let charts = state_guard.charts.borrow();
+        for (col, chart) in [
+            (&processor_col, &charts[0]),
+            (&memory_col, &charts[1]),
+            (&storage_col, &charts[2]),
+        ] {
+            if chart.alert_state.is_busy() {
+                col.style_context().add_class("alert-tile");
+            } else {
+                col.style_context().remove_class("alert-tile");
+            }
+        }
+        drop(charts);
+        drop(state_guard);
+
         glib::ControlFlow::Continue
     });
 }
@@ -644,6 +692,24 @@ fn draw_pie_chart(cr: &cairo::Context, width: f64, height: f64, chart: &PieChart
     }
 
     let mut start_angle = -std::f64::consts::PI / 2.0;
+    // When chart is alerted, color the largest segment red (the problem segment).
+    let alerted = chart.alert_state.is_busy();
+    let max_idx = if alerted {
+        chart.segments.iter()
+            .enumerate()
+            .map(|(i, s)| {
+                let v = match chart.title.as_str() {
+                    "Memory" => s.mem_percent,
+                    "Storage" => s.disk_activity_bps as f64,
+                    _ => s.cpu_percent,
+                };
+                (i, v)
+            })
+            .max_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
+            .map(|(i, _)| i)
+    } else {
+        None
+    };
     for (i, seg) in chart.segments.iter().enumerate() {
         let value = match chart.title.as_str() {
             "Memory" => seg.mem_percent,
@@ -654,7 +720,12 @@ fn draw_pie_chart(cr: &cairo::Context, width: f64, height: f64, chart: &PieChart
         if sweep <= 0.0 {
             continue;
         }
-        let (r, g, b) = colors[i % colors.len()];
+        let (r, g, b) = if alerted && max_idx == Some(i) {
+            // Red for the problem segment.
+            (0.90, 0.20, 0.20)
+        } else {
+            colors[i % colors.len()]
+        };
         cr.set_source_rgb(r, g, b);
         // A pie wedge needs an explicit line to the centre and a close_path;
         // arc() alone only traces the outer edge, producing a floating arc.

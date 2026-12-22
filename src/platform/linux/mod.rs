@@ -20,6 +20,7 @@ pub struct Platform {
     pub top_process: Rc<RefCell<Option<crate::core::model::TopProcessInfo>>>,
     pub smoothers: Rc<RefCell<HashMap<String, crate::core::model::Smoother>>>,
     pub drilldown_target: Rc<RefCell<Option<String>>>,
+    pub paused: Rc<RefCell<bool>>,
 }
 
 impl Platform {
@@ -44,6 +45,7 @@ impl Platform {
             top_process: Rc::new(RefCell::new(None)),
             smoothers: Rc::new(RefCell::new(smoothers)),
             drilldown_target: Rc::new(RefCell::new(None)),
+            paused: Rc::new(RefCell::new(false)),
         })
     }
 
@@ -65,6 +67,7 @@ impl Platform {
             top_process: self.top_process,
             smoothers: self.smoothers,
             drilldown_target: self.drilldown_target,
+            paused: self.paused,
         }));
         crate::platform::linux::ui::run(app_state);
     }
