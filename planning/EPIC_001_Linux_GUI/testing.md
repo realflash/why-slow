@@ -44,12 +44,19 @@
   1. Start Xvfb on a virtual display (e.g. `Xvfb :99 -screen 0 1024x768x24`).
   2. Launch `target/release/why-slow` with `DISPLAY=:99`.
   3. Wait ~6s for the window to open and the first pie-chart refresh to complete.
-  4. For US-009: drive the GUI with **dogtail** (AT-SPI accessibility, primary) or **ydotool** (raw input, fallback) to:
-     - Right-click on a User pie-chart segment.
+  4. For US-009 ("Move to category"): pie segments are custom-drawn cairo surfaces,
+     so they do not appear as individual accessible objects in dogtail's tree.
+     Drive the GUI with **dogtail** (AT-SPI accessibility, primary) or **ydotool**
+     (raw input, fallback) to:
+     - Right-click at the screen coordinates of a User pie-chart segment
+       (the drawing area is accessible as a whole; individual segments are not).
      - Select "Move to category > Background" from the context menu.
-     - Assert the Definitions DB now contains an override row for that app's launch identity + os with category=Background and override_source=user.
-     - Assert the pie chart redraws immediately with the segment moved to the Background group.
-     - Restart the app and assert the override persists (segment still shows as Background).
+     - Assert the Definitions DB now contains an override row for that app's
+       launch identity + os with category=Background and override_source=user.
+     - Assert the pie chart redraws immediately with the segment moved to the
+       Background group.
+     - Restart the app and assert the override persists (segment still shows as
+       Background).
   5. For settings/menus/text input: use dogtail to click settings controls, type into text boxes, and read back resulting values; assert DB/settings reflect changes.
   6. For visual assertions: capture screenshots with `import -window root` (ImageMagick) and compare against expectations.
 - **Tooling:** Xvfb, `dogtail`/`ydotool`, ImageMagick `import` (see README for installation notes).
