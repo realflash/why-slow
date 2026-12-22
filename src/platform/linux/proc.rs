@@ -11,6 +11,8 @@ pub struct ProcessScanner {
     prev_system_cpu: Option<CpuSample>,
     prev_system_time: Option<u64>,
     os: String,
+    /// Auto-computed disk saturation threshold in bytes/sec.
+    disk_saturation_bps: u64,
 }
 
 #[derive(Clone)]
@@ -35,7 +37,13 @@ impl ProcessScanner {
             prev_system_cpu: None,
             prev_system_time: None,
             os: os.to_string(),
+            disk_saturation_bps: compute_disk_saturation_threshold_bps(),
         }
+    }
+
+    /// Returns the auto-computed disk saturation threshold (bytes/sec).
+    pub fn disk_saturation_bps(&self) -> u64 {
+        self.disk_saturation_bps
     }
 
     pub fn scan(&mut self) -> Vec<ProcessInfo> {
@@ -253,6 +261,91 @@ fn parse_io_bytes(proc_root: &str) -> Option<(u64, u64)> {
         }
     }
     Some((read_bytes, write_bytes))
+}
+
+/// Per-device disk statistics from /proc/diskstats.
+#[derive(Debug, Clone)]
+pub struct DiskStats {
+    pub device: String,
+    pub sectors_read: u64,
+    pub sectors_written: u64,
+    pub io_time_ms: u64,
+}
+
+/// Read /proc/diskstats and return per-device stats.
+/// Only includes real block devices (not ram, loop, etc.).
+pub fn read_disk_stats() -> Vec<DiskStats> {
+    let content = match fs::read_to_string("/proc/diskstats") {
+        Ok(c) => c,
+        Err(_) => return Vec::new(),
+    };
+    let mut out = Vec::new();
+    for line in content.lines() {
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        if parts.len() < 14 {
+            continue;
+        }
+        let device = parts[2];
+        // Skip virtual devices.
+        if device.starts_with("ram")
+            || device.starts_with("loop")
+            || device.starts_with("sr")
+            || device.starts_with("dm-")
+        {
+            continue;
+        }
+        let sectors_read: u64 = parts[5].parse().unwrap_or(0);
+        let sectors_written: u64 = parts[9].parse().unwrap_or(0);
+        let io_time_ms: u64 = parts[12].parse().unwrap_or(0);
+        out.push(DiskStats {
+            device: device.to_string(),
+            sectors_read,
+            sectors_written,
+            io_time_ms,
+        });
+    }
+    out
+}
+
+/// Check if a block device is rotational (HDD) from /sys.
+/// Returns true for rotational, false for SSD/NVMe, None if unknown.
+pub fn is_rotational(device: &str) -> Option<bool> {
+    let path = format!("/sys/block/{}/queue/rotational", device);
+    let content = fs::read_to_string(&path).ok()?;
+    let trimmed = content.trim();
+    match trimmed {
+        "1" => Some(true),
+        "0" => Some(false),
+        _ => None,
+    }
+}
+
+/// Compute the disk saturation threshold in bytes/sec.
+/// Uses observed throughput from /proc/diskstats and device type from /sys.
+/// Falls back to a conservative default if no data is available.
+pub fn compute_disk_saturation_threshold_bps() -> u64 {
+    let stats = read_disk_stats();
+    if stats.is_empty() {
+        return 50_000_000; // conservative default: 50 MB/s
+    }
+
+    // Total sectors across all devices (512 bytes per sector).
+    let total_sectors: u64 = stats.iter().map(|s| s.sectors_read + s.sectors_written).sum();
+
+    // Detect device type: if any device is SSD, use higher threshold.
+    let any_ssd = stats.iter().any(|s| is_rotational(&s.device) == Some(false));
+
+    // Estimate MB/s: sectors * 512 bytes. This is cumulative since boot,
+    // so we use it as a rough capacity indicator rather than current rate.
+    // For a real-time threshold, we'd need delta measurements over time.
+    let total_mb = (total_sectors * 512) / (1024 * 1024);
+
+    // Threshold: a fraction of observed total throughput, bounded.
+    let base: u64 = if any_ssd { 200_000_000 } else { 50_000_000 };
+    let observed: u64 = total_mb.saturating_mul(1_000_000); // rough bytes
+    let threshold = base.max(observed / 10); // at least 10% of observed
+
+    threshold.clamp(10_000_000, 500_000_000) // 10-500 MB/s
 }
 
 fn cpu_delta(

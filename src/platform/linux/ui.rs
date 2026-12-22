@@ -593,6 +593,9 @@ fn rebuild_charts(state: &mut AppState) {
         }
     }
 
+    // Auto-compute disk saturation threshold from system info (US-012).
+    state.settings.borrow_mut().disk_activity_threshold_bps = state.scanner.disk_saturation_bps();
+
     evaluate(&mut charts, &state.settings.borrow());
 
     // Persist segment -> launch_identity mapping for context menu hit-testing.
@@ -1026,10 +1029,6 @@ fn show_settings_dialog(state: &Rc<RefCell<AppState>>) {
 
     let cpu_entry = add_row("CPU threshold (%):", &current.cpu_threshold_percent.to_string());
     let mem_entry = add_row("Memory threshold (%):", &current.mem_threshold_percent.to_string());
-    let disk_entry = add_row(
-        "Disk activity threshold (B/s):",
-        &current.disk_activity_threshold_bps.to_string(),
-    );
 
     let btn_box = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Horizontal)
@@ -1053,12 +1052,11 @@ fn show_settings_dialog(state: &Rc<RefCell<AppState>>) {
     save_btn.connect_clicked(move |_| {
         let cpu = cpu_entry.text().as_str().parse::<f64>().unwrap_or(current.cpu_threshold_percent);
         let mem = mem_entry.text().as_str().parse::<f64>().unwrap_or(current.mem_threshold_percent);
-        let disk = disk_entry.text().as_str().parse::<u64>().unwrap_or(current.disk_activity_threshold_bps);
 
         let new_settings = crate::core::model::clamp_settings(&Settings {
             cpu_threshold_percent: cpu,
             mem_threshold_percent: mem,
-            disk_activity_threshold_bps: disk,
+            disk_activity_threshold_bps: current.disk_activity_threshold_bps,
             window_width: current.window_width,
             window_height: current.window_height,
         });
