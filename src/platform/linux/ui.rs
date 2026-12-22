@@ -1,5 +1,5 @@
 use crate::core::db::DefinitionsDb;
-use crate::core::model::{TopProcessInfo, warning_message, AlertState, PieChartData, ProcessCategory, Settings};
+use crate::core::model::{Smoother, TopProcessInfo, warning_message, AlertState, PieChartData, ProcessCategory, Settings};
 use crate::platform::linux::proc::ProcessScanner;
 use gtk4::{prelude::*, Application, ApplicationWindow, DrawingArea, GestureClick, Popover, MessageDialog, MessageType, ButtonsType, ResponseType};
 use libc;
@@ -16,6 +16,8 @@ pub struct AppState {
     pub right_click_target: Rc<RefCell<Option<(String, String, String)>>>,
     pub segment_identities: Rc<RefCell<HashMap<(String, String), String>>>,
     pub top_process: Rc<RefCell<Option<TopProcessInfo>>>,
+    /// Moving-average smoothers, one per chart title (Processor / Memory / Storage).
+    pub smoothers: Rc<RefCell<HashMap<String, Smoother>>>,
 }
 
 pub fn run(app_state: Rc<RefCell<AppState>>) {
@@ -136,11 +138,11 @@ fn build_ui(app: &Application, state: Rc<RefCell<AppState>>) {
         .build();
 
     let state_p = state.clone();
-    let processor = make_chart_column("Processor", "Processor means how hard the computer's brain is working", state_p);
+    let processor = make_chart_column("Processor", "Does the work your applications request. Apps share processors.", state_p);
     let state_m = state.clone();
-    let memory = make_chart_column("Memory", "Memory means how much working space apps are using right now", state_m);
+    let memory = make_chart_column("Memory", "Working memory in use. Apps share memory.", state_m);
     let state_s = state.clone();
-    let storage = make_chart_column("Storage", "Storage means how much disk space is being used", state_s);
+    let storage = make_chart_column("Storage", "How busy your storage devices are saving and loading data. Apps share storage device(s).", state_s);
 
     charts_box.append(&processor);
     charts_box.append(&memory);
@@ -163,18 +165,10 @@ fn build_ui(app: &Application, state: Rc<RefCell<AppState>>) {
     warn_box.append(&warn_storage);
     box_.append(&warn_box);
 
-    let status = gtk4::Label::builder()
-        .label("Refreshing…")
-        .halign(gtk4::Align::Start)
-        .margin_top(6)
-        .build();
-    box_.append(&status);
-
     window.set_child(Some(&box_));
     window.present();
 
     let state_r = state.clone();
-    let status_r = status.clone();
     let proc_area = drawing_area_of(&processor);
     let mem_area = drawing_area_of(&memory);
     let stor_area = drawing_area_of(&storage);
@@ -192,7 +186,6 @@ fn build_ui(app: &Application, state: Rc<RefCell<AppState>>) {
             update_warn(&ws_r, &charts[2]);
         }
         drop(state);
-        status_r.set_label("Refreshed");
         proc_area.queue_draw();
         mem_area.queue_draw();
         stor_area.queue_draw();
@@ -448,6 +441,7 @@ fn rebuild_charts(state: &mut AppState) {
         segments: build_segments(&user_proc, sys_cpu, bg_cpu, total_cpu),
         total: 100.0,
         used_percent: total_cpu,
+        smoothed_percent: None,
         alert_state: AlertState::Normal,
     });
     // Show what fraction of physical RAM is in use. Summing per-process RSS
@@ -465,6 +459,7 @@ fn rebuild_charts(state: &mut AppState) {
         segments: build_mem_segments(&user_mem, sys_mem as f64, bg_mem as f64, mem_denom_kb),
         total: 100.0,
         used_percent: mem_used_pct,
+        smoothed_percent: None,
         alert_state: AlertState::Normal,
     });
     charts.push(PieChartData {
@@ -473,8 +468,21 @@ fn rebuild_charts(state: &mut AppState) {
         segments: build_disk_segments(&user_disk, sys_disk as f64, bg_disk as f64, total_disk_bps as f64),
         total: total_disk_bps as f64,
         used_percent: total_disk_bps as f64,
+        smoothed_percent: None,
         alert_state: AlertState::Normal,
     });
+
+    // Smooth each chart's raw used_percent via its moving-average smoother.
+    // Smoothed values start as None (Looking state) until the first sample.
+    {
+        let mut smoothers = state.smoothers.borrow_mut();
+        for chart in charts.iter_mut() {
+            if let Some(smoother) = smoothers.get_mut(&chart.title) {
+                chart.smoothed_percent = smoother.push(chart.used_percent);
+            }
+        }
+    }
+
     evaluate(&mut charts, &state.settings.borrow());
 
     // Persist segment -> launch_identity mapping for context menu hit-testing.

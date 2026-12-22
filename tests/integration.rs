@@ -156,6 +156,7 @@ fn evaluate_flags_high_cpu_memory_and_disk() {
             segments: vec![],
             total: 100.0,
             used_percent: 95.0,
+            smoothed_percent: Some(95.0),
             alert_state: AlertState::Normal,
         },
         PieChartData {
@@ -164,6 +165,7 @@ fn evaluate_flags_high_cpu_memory_and_disk() {
             segments: vec![],
             total: 100.0,
             used_percent: 95.0,
+            smoothed_percent: Some(95.0),
             alert_state: AlertState::Normal,
         },
         PieChartData {
@@ -172,6 +174,7 @@ fn evaluate_flags_high_cpu_memory_and_disk() {
             segments: vec![],
             total: 60_000_000.0,
             used_percent: 60_000_000.0,
+            smoothed_percent: Some(60_000_000.0),
             alert_state: AlertState::Normal,
         },
     ];
@@ -191,6 +194,7 @@ fn evaluate_leaves_low_usage_normal() {
             segments: vec![],
             total: 100.0,
             used_percent: 10.0,
+            smoothed_percent: Some(10.0),
             alert_state: AlertState::Normal,
         },
         PieChartData {
@@ -199,6 +203,7 @@ fn evaluate_leaves_low_usage_normal() {
             segments: vec![],
             total: 100.0,
             used_percent: 10.0,
+            smoothed_percent: Some(10.0),
             alert_state: AlertState::Normal,
         },
         PieChartData {
@@ -207,6 +212,7 @@ fn evaluate_leaves_low_usage_normal() {
             segments: vec![],
             total: 1000.0,
             used_percent: 1000.0,
+            smoothed_percent: Some(1000.0),
             alert_state: AlertState::Normal,
         },
     ];
@@ -273,6 +279,7 @@ fn is_busy_and_alert_state_agree() {
         segments: vec![],
         total: 100.0,
         used_percent: 90.0,
+        smoothed_percent: Some(90.0),
         alert_state: AlertState::Normal,
     };
     assert!(is_busy(&chart, &settings));
@@ -285,6 +292,7 @@ fn is_busy_and_alert_state_agree() {
         segments: vec![],
         total: 100.0,
         used_percent: 90.0,
+        smoothed_percent: Some(90.0),
         alert_state: AlertState::Normal,
     };
     assert!(is_busy(&chart2, &settings));

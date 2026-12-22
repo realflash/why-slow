@@ -18,6 +18,7 @@ pub struct Platform {
     pub right_click_target: Rc<RefCell<Option<(String, String, String)>>>,
     pub segment_identities: Rc<RefCell<HashMap<(String, String), String>>>,
     pub top_process: Rc<RefCell<Option<crate::core::model::TopProcessInfo>>>,
+    pub smoothers: Rc<RefCell<HashMap<String, crate::core::model::Smoother>>>,
 }
 
 impl Platform {
@@ -26,6 +27,11 @@ impl Platform {
         let settings = db.load_settings()?;
         let charts = Rc::new(RefCell::new(Vec::new()));
         let scanner = ProcessScanner::new(os);
+        // One smoother per chart, 5-sample window (~10 seconds at 2s refresh).
+        let mut smoothers = HashMap::new();
+        smoothers.insert("Processor".to_string(), crate::core::model::Smoother::new(5));
+        smoothers.insert("Memory".to_string(), crate::core::model::Smoother::new(5));
+        smoothers.insert("Storage".to_string(), crate::core::model::Smoother::new(5));
         Ok(Self {
             scanner,
             db,
@@ -35,6 +41,7 @@ impl Platform {
             right_click_target: Rc::new(RefCell::new(None)),
             segment_identities: Rc::new(RefCell::new(HashMap::new())),
             top_process: Rc::new(RefCell::new(None)),
+            smoothers: Rc::new(RefCell::new(smoothers)),
         })
     }
 
@@ -54,6 +61,7 @@ impl Platform {
             right_click_target: self.right_click_target,
             segment_identities: self.segment_identities,
             top_process: self.top_process,
+            smoothers: self.smoothers,
         }));
         crate::platform::linux::ui::run(app_state);
     }

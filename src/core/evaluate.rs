@@ -1,25 +1,27 @@
 use crate::core::model::{AlertState, PieChartData, Settings};
 
 /// Evaluate each pie chart against thresholds and set its alert state.
+/// Uses smoothed_percent when available, falling back to used_percent.
 pub fn evaluate(charts: &mut [PieChartData], settings: &Settings) {
     for chart in charts.iter_mut() {
+        let value = chart.smoothed_percent.unwrap_or(chart.used_percent);
         chart.alert_state = match chart.title.as_str() {
             "Processor" => {
-                if chart.used_percent >= settings.cpu_threshold_percent {
+                if value >= settings.cpu_threshold_percent {
                     AlertState::Busy
                 } else {
                     AlertState::Normal
                 }
             }
             "Memory" => {
-                if chart.used_percent >= settings.mem_threshold_percent {
+                if value >= settings.mem_threshold_percent {
                     AlertState::Busy
                 } else {
                     AlertState::Normal
                 }
             }
             "Storage" => {
-                if chart.used_percent >= settings.disk_activity_threshold_bps as f64 {
+                if value >= settings.disk_activity_threshold_bps as f64 {
                     AlertState::Busy
                 } else {
                     AlertState::Normal
@@ -32,10 +34,11 @@ pub fn evaluate(charts: &mut [PieChartData], settings: &Settings) {
 
 /// Returns whether a chart should be shown as busy (red).
 pub fn is_busy(chart: &PieChartData, settings: &Settings) -> bool {
+    let value = chart.smoothed_percent.unwrap_or(chart.used_percent);
     match chart.title.as_str() {
-        "Processor" => chart.used_percent >= settings.cpu_threshold_percent,
-        "Memory" => chart.used_percent >= settings.mem_threshold_percent,
-        "Storage" => chart.used_percent >= settings.disk_activity_threshold_bps as f64,
+        "Processor" => value >= settings.cpu_threshold_percent,
+        "Memory" => value >= settings.mem_threshold_percent,
+        "Storage" => value >= settings.disk_activity_threshold_bps as f64,
         _ => false,
     }
 }
@@ -51,6 +54,7 @@ mod tests {
             segments: Vec::new(),
             total: 100.0, // system capacity
             used_percent: total,
+            smoothed_percent: Some(total),
             alert_state: AlertState::Normal,
         }
     }

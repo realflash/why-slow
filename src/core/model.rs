@@ -124,6 +124,58 @@ pub fn describe_top_process(name: &str, _binary_path: &str) -> (String, String) 
     )
 }
 
+/// Ring-buffer moving-average smoother for chart values.
+///
+/// Holds the last N samples and returns their mean. Used to smooth out
+/// per-refresh jitter so chart values change gradually instead of flickering.
+#[derive(Debug, Clone)]
+pub struct Smoother {
+    /// Maximum number of samples to keep (3–5, roughly 6–10 seconds at 2s refresh).
+    window: usize,
+    /// Circular buffer of recent samples.
+    samples: Vec<f64>,
+    /// Index of the next slot to overwrite.
+    next: usize,
+    /// Whether the buffer has been filled at least once.
+    full: bool,
+}
+
+impl Smoother {
+    pub fn new(window: usize) -> Self {
+        Smoother {
+            window,
+            samples: vec![0.0; window],
+            next: 0,
+            full: false,
+        }
+    }
+
+    /// Add a new sample and return the current moving average.
+    /// Returns None until at least one sample has been added.
+    pub fn push(&mut self, value: f64) -> Option<f64> {
+        self.samples[self.next] = value;
+        self.next = (self.next + 1) % self.window;
+        if self.next == 0 {
+            self.full = true;
+        }
+        let count = if self.full { self.window } else { self.next };
+        if count == 0 {
+            None
+        } else {
+            Some(self.samples[..count].iter().sum::<f64>() / count as f64)
+        }
+    }
+
+    /// Number of samples collected so far.
+    pub fn len(&self) -> usize {
+        if self.full { self.window } else { self.next }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
 /// Data for one pie chart (Processor / Memory / Storage).
 #[derive(Debug, Clone)]
 pub struct PieChartData {
@@ -133,8 +185,11 @@ pub struct PieChartData {
     /// Normalization factor for rendering: system capacity (100% for all charts).
     /// Segments are drawn relative to this value, leaving empty space for unused capacity.
     pub total: f64,
-    /// Actual utilization percentage for threshold evaluation.
+    /// Raw instantaneous utilization percentage (before smoothing).
     pub used_percent: f64,
+    /// Smoothed utilization percentage after moving-average filtering.
+    /// None until the first sample has been collected (Looking state).
+    pub smoothed_percent: Option<f64>,
     pub alert_state: AlertState,
 }
 
@@ -296,5 +351,45 @@ mod tests {
     fn describe_top_process_unknown_is_safe() {
         let (_desc, safety) = describe_top_process("someapp", "/usr/bin/someapp");
         assert_eq!(safety, "safe");
+    }
+
+    #[test]
+    fn smoother_returns_none_before_first_sample() {
+        let mut s = Smoother::new(3);
+        assert!(s.is_empty());
+        assert_eq!(s.len(), 0);
+        // Before any sample, there is no average.
+        // After the first push, we return that sample as the average.
+        assert_eq!(s.push(10.0).unwrap(), 10.0);
+        assert_eq!(s.len(), 1);
+        assert!(!s.is_empty());
+    }
+
+    #[test]
+    fn smoother_averages_samples() {
+        let mut s = Smoother::new(3);
+        assert_eq!(s.push(10.0).unwrap(), 10.0);
+        assert!((s.push(20.0).unwrap() - 15.0).abs() < 0.01);
+        assert!((s.push(30.0).unwrap() - 20.0).abs() < 0.01);
+        assert_eq!(s.len(), 3);
+        assert!(!s.is_empty());
+    }
+
+    #[test]
+    fn smoother_wraps_around_window() {
+        let mut s = Smoother::new(2);
+        s.push(10.0);
+        s.push(20.0);
+        // Window full: oldest (10.0) replaced by 30.0 → mean = (20+30)/2 = 25
+        assert!((s.push(30.0).unwrap() - 25.0).abs() < 0.01);
+        // Oldest (20.0) replaced by 40.0 → mean = (30+40)/2 = 35
+        assert!((s.push(40.0).unwrap() - 35.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn smoother_single_sample_window() {
+        let mut s = Smoother::new(1);
+        assert_eq!(s.push(5.0).unwrap(), 5.0);
+        assert_eq!(s.push(99.0).unwrap(), 99.0);
     }
 }
