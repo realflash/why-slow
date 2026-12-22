@@ -71,7 +71,7 @@ cargo build --release
 
 The resulting binary is at `target/release/why-slow`. It links GTK4 and SQLite dynamically, so those libraries must be present on any machine where the binary runs (they are standard on virtually all Linux desktops).
 
-### End-to-end test tooling (Linux CI)
+### End-to-end test tooling
 
 Running the E2E tests in [`planning/EPIC_001_Linux_GUI/testing.md`](planning/EPIC_001_Linux_GUI/testing.md) requires:
 
@@ -79,14 +79,14 @@ Running the E2E tests in [`planning/EPIC_001_Linux_GUI/testing.md`](planning/EPI
 sudo apt-get install -y xvfb imagemagick python3-dogtail ydotool
 ```
 
-| Tool | Purpose | Installed here |
-|------|---------|----------------|
-| `xvfb` / `Xvfb` | Virtual X display for headless GTK rendering | yes |
-| `imagemagick` (`import`) | Screenshot capture for visual assertions | yes |
-| `python3-dogtail` | AT-SPI GUI automation (right-click menus, settings, text input) | **no** |
-| `ydotool` | Fallback raw input automation | **no** |
+| Tool | Purpose |
+|------|---------|
+| `xvfb` / `Xvfb` | Virtual X display for headless GTK rendering |
+| `imagemagick` (`import`) | Screenshot capture for visual assertions |
+| `python3-dogtail` | AT-SPI GUI automation (right-click menus, settings, text input) |
+| `ydotool` | Fallback raw input automation |
 
-`python3-dogtail` is the primary driver; `ydotool` is the fallback if dogtail cannot reach GTK4's accessibility tree. Install both before running E2E.
+`python3-dogtail` is the primary driver; `ydotool` is the fallback if dogtail cannot reach GTK4's accessibility tree.
 
 ## Supported operating systems
 
