@@ -382,6 +382,32 @@ fn environ_has_desktop_session(pid: i32) -> bool {
         || s.contains("WAYLAND_DISPLAY=")
 }
 
+/// Parse the "some avg10=..." value from /proc/pressure/cpu content.
+/// Returns the avg10 pressure value as a fraction (0.0 to 1.0).
+pub fn read_cpu_pressure_str(content: &str) -> Option<f64> {
+    for line in content.lines() {
+        if let Some(rest) = line.strip_prefix("some ") {
+            for token in rest.split_whitespace() {
+                if let Some(val) = token.strip_prefix("avg10=") {
+                    return val.parse().ok();
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Returns true when CPU pressure meets or exceeds the threshold.
+pub fn is_pressure_high(current: f64, threshold: f64) -> bool {
+    current >= threshold
+}
+
+/// Read live CPU pressure from /proc/pressure/cpu.
+pub fn read_cpu_pressure() -> Option<f64> {
+    let content = fs::read_to_string("/proc/pressure/cpu").ok()?;
+    read_cpu_pressure_str(&content)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -451,5 +477,35 @@ mod tests {
         // the deleted-suffix strip doesn't panic on empty input.
         let result = resolve_binary_path(999999, "", "");
         assert_eq!(result, "");
+    }
+
+    #[test]
+    fn read_cpu_pressure_parses_avg10() {
+        let content = "some avg10=0.075 avg60=0.050 avg300=0.025 total=12345\nfull avg10=0.000 avg60=0.000 avg300=0.000 total=0\n";
+        assert_eq!(read_cpu_pressure_str(content), Some(0.075));
+    }
+
+    #[test]
+    fn read_cpu_pressure_handles_missing_line() {
+        let content = "full avg10=0.000 avg60=0.000 avg300=0.000 total=0\n";
+        assert_eq!(read_cpu_pressure_str(content), None);
+    }
+
+    #[test]
+    fn read_cpu_pressure_handles_empty() {
+        assert_eq!(read_cpu_pressure_str(""), None);
+    }
+
+    #[test]
+    fn read_cpu_pressure_handles_malformed() {
+        let content = "some garbage\n";
+        assert_eq!(read_cpu_pressure_str(content), None);
+    }
+
+    #[test]
+    fn pressure_exceeds_threshold() {
+        assert!(is_pressure_high(0.075, 0.05));
+        assert!(!is_pressure_high(0.03, 0.05));
+        assert!(is_pressure_high(0.05, 0.05));
     }
 }

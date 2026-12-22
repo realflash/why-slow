@@ -71,7 +71,7 @@ pub struct PieChartData {
 }
 
 /// User-configurable thresholds for auto-launch.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Settings {
     pub cpu_threshold_percent: f64,
     pub mem_threshold_percent: f64,
@@ -89,6 +89,20 @@ impl Default for Settings {
             window_width: 900,
             window_height: 600,
         }
+    }
+}
+
+/// Clamp all threshold values to valid ranges so invalid UI input cannot
+/// break threshold evaluation.
+pub fn clamp_settings(settings: &Settings) -> Settings {
+    Settings {
+        cpu_threshold_percent: settings.cpu_threshold_percent.clamp(0.0, 100.0),
+        mem_threshold_percent: settings.mem_threshold_percent.clamp(0.0, 100.0),
+        disk_activity_threshold_bps: settings
+            .disk_activity_threshold_bps
+            .clamp(0, u64::MAX),
+        window_width: settings.window_width.clamp(100, 4096),
+        window_height: settings.window_height.clamp(100, 4096),
     }
 }
 
@@ -170,5 +184,29 @@ mod tests {
         assert_eq!(s.disk_activity_threshold_bps, 50_000_000);
         assert_eq!(s.window_width, 900);
         assert_eq!(s.window_height, 600);
+    }
+
+    #[test]
+    fn clamp_settings_clamps_thresholds_to_valid_range() {
+        let s = Settings {
+            cpu_threshold_percent: 150.0,
+            mem_threshold_percent: -10.0,
+            disk_activity_threshold_bps: u64::MAX,
+            window_width: 10_000,
+            window_height: 10_000,
+        };
+        let clamped = clamp_settings(&s);
+        assert_eq!(clamped.cpu_threshold_percent, 100.0);
+        assert_eq!(clamped.mem_threshold_percent, 0.0);
+        assert_eq!(clamped.disk_activity_threshold_bps, u64::MAX);
+        assert_eq!(clamped.window_width, 4096);
+        assert_eq!(clamped.window_height, 4096);
+    }
+
+    #[test]
+    fn clamp_settings_leaves_valid_settings_unchanged() {
+        let s = Settings::default();
+        let clamped = clamp_settings(&s);
+        assert_eq!(clamped, s);
     }
 }

@@ -4,6 +4,7 @@ pub mod ui;
 use crate::core::db::DefinitionsDb;
 use crate::core::model::Settings;
 use crate::platform::linux::proc::ProcessScanner;
+use std::collections::HashMap;
 use std::path::Path;
 use std::rc::Rc;
 use std::cell::RefCell;
@@ -14,6 +15,8 @@ pub struct Platform {
     pub settings: Rc<RefCell<Settings>>,
     pub charts: Rc<RefCell<Vec<crate::core::model::PieChartData>>>,
     pub os: String,
+    pub right_click_target: Rc<RefCell<Option<(String, String, String)>>>,
+    pub segment_identities: Rc<RefCell<HashMap<(String, String), String>>>,
 }
 
 impl Platform {
@@ -28,6 +31,8 @@ impl Platform {
             settings: Rc::new(RefCell::new(settings)),
             charts,
             os: os.to_string(),
+            right_click_target: Rc::new(RefCell::new(None)),
+            segment_identities: Rc::new(RefCell::new(HashMap::new())),
         })
     }
 
@@ -44,6 +49,8 @@ impl Platform {
             settings: self.settings,
             charts: self.charts,
             os: self.os,
+            right_click_target: self.right_click_target,
+            segment_identities: self.segment_identities,
         }));
         crate::platform::linux::ui::run(app_state);
     }

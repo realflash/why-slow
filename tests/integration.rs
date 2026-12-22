@@ -281,3 +281,127 @@ fn is_busy_and_alert_state_agree() {
     };
     assert!(is_busy(&chart2, &settings));
 }
+
+#[test]
+fn us009_move_app_to_category_flow() {
+    let path = std::env::temp_dir().join(format!(
+        "why_slow_us009_{}.db",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&path);
+
+    // 1. Categorize without override: /usr/bin/sshd → System
+    let sshd = make_proc(
+        1,
+        "/usr/bin/sshd",
+        "sshd",
+        false,
+        5.0,
+        1000,
+        0,
+        0,
+    );
+    assert_eq!(
+        categorize(&sshd, &[], "linux"),
+        ProcessCategory::System
+    );
+
+    // 2. "Move to category" → User override (simulates US-009 context menu selection)
+    let mut db = DefinitionsDb::open(&path).expect("open db");
+    db.upsert_allocation(&AppAllocation {
+        id: None,
+        launch_identity: "sshd".to_string(),
+        category: ProcessCategory::User,
+        os: "linux".to_string(),
+        normal_ram_mb: None,
+        override_source: OverrideSource::User,
+    })
+    .expect("upsert override");
+
+    // 3. Override takes effect immediately: sshd → User
+    assert_eq!(
+        categorize(&sshd, &db.load_allocations("linux").expect("load"), "linux"),
+        ProcessCategory::User
+    );
+
+    // 4. group_into_apps reflects the new category
+    let apps = group_into_apps(&[sshd.clone()], &db.load_allocations("linux").expect("load"), "linux");
+    assert_eq!(apps.len(), 1);
+    assert_eq!(apps[0].category, ProcessCategory::User);
+
+    // 5. Persistence: reload from DB, override still applies
+    drop(db);
+    let db2 = DefinitionsDb::open(&path).expect("reopen db");
+    let loaded = db2.load_allocations("linux").expect("load");
+    assert_eq!(loaded.len(), 1);
+    assert_eq!(loaded[0].category, ProcessCategory::User);
+    assert_eq!(loaded[0].override_source, OverrideSource::User);
+    assert_eq!(loaded[0].launch_identity, "sshd");
+
+    // 6. Categorize with reloaded allocations still returns User
+    assert_eq!(
+        categorize(&sshd, &loaded, "linux"),
+        ProcessCategory::User
+    );
+
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn us009_move_app_to_category_can_change_to_any_category() {
+    let path = std::env::temp_dir().join(format!(
+        "why_slow_us009b_{}.db",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&path);
+
+    let firefox = make_proc(
+        1,
+        "/usr/bin/firefox",
+        "firefox",
+        true,
+        10.0,
+        500,
+        0,
+        0,
+    );
+    // Default: GUI window → User
+    assert_eq!(
+        categorize(&firefox, &[], "linux"),
+        ProcessCategory::User
+    );
+
+    let mut db = DefinitionsDb::open(&path).expect("open db");
+
+    // Move to Background
+    db.upsert_allocation(&AppAllocation {
+        id: None,
+        launch_identity: "firefox".to_string(),
+        category: ProcessCategory::Background,
+        os: "linux".to_string(),
+        normal_ram_mb: None,
+        override_source: OverrideSource::User,
+    })
+    .expect("upsert background");
+    assert_eq!(
+        categorize(&firefox, &db.load_allocations("linux").expect("load"), "linux"),
+        ProcessCategory::Background
+    );
+
+    // Move to System
+    db.upsert_allocation(&AppAllocation {
+        id: None,
+        launch_identity: "firefox".to_string(),
+        category: ProcessCategory::System,
+        os: "linux".to_string(),
+        normal_ram_mb: None,
+        override_source: OverrideSource::User,
+    })
+    .expect("upsert system");
+    assert_eq!(
+        categorize(&firefox, &db.load_allocations("linux").expect("load"), "linux"),
+        ProcessCategory::System
+    );
+
+    let _ = std::fs::remove_file(&path);
+}

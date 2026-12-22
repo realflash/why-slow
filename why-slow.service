@@ -1,0 +1,12 @@
+[Unit]
+Description=Why Slow - System Resource Monitor
+After=graphical-session.target
+
+[Service]
+ExecStart=%h/.local/bin/why-slow
+Restart=on-failure
+RestartSec=5
+Environment=DISPLAY=:0
+
+[Install]
+WantedBy=default.target

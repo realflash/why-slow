@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=Why Slow
+Comment=See why your system is slow
+Exec=why-slow
+Icon=why-slow
+Terminal=false
+Type=Application
+Categories=System;Monitor;
+Keywords=slow;cpu;memory;disk;resources;performance;
+StartupNotify=true

@@ -1,7 +1,7 @@
 use crate::core::db::DefinitionsDb;
-use crate::core::model::{warning_message, AlertState, PieChartData, Settings};
+use crate::core::model::{warning_message, AlertState, PieChartData, ProcessCategory, Settings};
 use crate::platform::linux::proc::ProcessScanner;
-use gtk4::{prelude::*, Application, ApplicationWindow, DrawingArea};
+use gtk4::{prelude::*, Application, ApplicationWindow, DrawingArea, GestureClick, Popover};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -12,6 +12,8 @@ pub struct AppState {
     pub settings: Rc<RefCell<Settings>>,
     pub charts: Rc<RefCell<Vec<PieChartData>>>,
     pub os: String,
+    pub right_click_target: Rc<RefCell<Option<(String, String, String)>>>,
+    pub segment_identities: Rc<RefCell<HashMap<(String, String), String>>>,
 }
 
 pub fn run(app_state: Rc<RefCell<AppState>>) {
@@ -56,6 +58,14 @@ fn build_ui(app: &Application, state: Rc<RefCell<AppState>>) {
         .margin_bottom(8)
         .build();
     box_.append(&subtitle);
+
+    let settings_btn = gtk4::Button::with_label("Settings");
+    settings_btn.set_halign(gtk4::Align::Start);
+    let settings_state = state.clone();
+    settings_btn.connect_clicked(move |_| {
+        show_settings_dialog(&settings_state);
+    });
+    box_.append(&settings_btn);
 
     let charts_box = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Horizontal)
@@ -147,16 +157,53 @@ fn make_chart_column(
 
     let title_s = title.to_string();
     let desc_s = description.to_string();
+    let draw_state = state.clone();
+    let draw_title = title_s.clone();
     area.set_draw_func(move |_area, cr, width, height| {
-        let state = state.borrow();
+        let state = draw_state.borrow();
         let charts = state.charts.borrow();
-        let chart = charts.iter().find(|c| c.title == title_s);
+        let chart = charts.iter().find(|c| c.title == draw_title);
         if let Some(chart) = chart {
             draw_pie_chart(cr, width as f64, height as f64, chart);
         } else {
-            draw_placeholder(cr, width as f64, height as f64, &title_s);
+            draw_placeholder(cr, width as f64, height as f64, &draw_title);
         }
     });
+
+    // Right-click context menu: "Move to category" for the segment under the cursor.
+    let gesture_state = state.clone();
+    let gesture_title = title_s.clone();
+    let gesture_area = area.clone();
+    let click = GestureClick::new();
+    click.set_button(3); // right mouse button
+    click.connect_pressed(move |_gesture, _n_press, x, y| {
+        let state = gesture_state.borrow();
+        let charts = state.charts.borrow();
+        let chart = charts.iter().find(|c| c.title == gesture_title);
+        let segment_name = chart.and_then(|c| {
+            let w = gesture_area.width() as f64;
+            let h = gesture_area.height() as f64;
+            segment_at_position(c, x, y, w, h)
+        });
+        drop(charts);
+        drop(state);
+
+        if let Some(seg_name) = segment_name {
+            let launch_identity = gesture_state
+                .borrow()
+                .segment_identities
+                .borrow()
+                .get(&(gesture_title.clone(), seg_name.clone()))
+                .cloned();
+
+            if let Some(li) = launch_identity {
+                *gesture_state.borrow().right_click_target.borrow_mut() =
+                    Some((gesture_title.clone(), seg_name.clone(), li));
+                show_category_menu(&gesture_area, &gesture_state);
+            }
+        }
+    });
+    area.add_controller(click);
 
     let title_label = gtk4::Label::builder()
         .label(title)
@@ -241,9 +288,11 @@ fn rebuild_charts(state: &mut AppState) {
     let mut sys_disk = 0u64;
     let mut bg_disk = 0u64;
 
-    // Aggregate user processes by app (binary basename) so that dozens of
-    // helper processes do not each become their own slice.
-    let mut user_apps: HashMap<String, (f64, u64, u64)> = HashMap::new();
+    // Aggregate user processes by launch_identity so that separately-launched
+    // profiles (e.g. Chrome work/personal) stay as distinct segments.
+    let mut user_apps: HashMap<String, (String, f64, u64, u64)> = HashMap::new();
+    // (chart_title, segment_name) -> launch_identity, for right-click context menu.
+    let mut segment_identities: HashMap<(String, String), String> = HashMap::new();
 
     let total_disk_bps: u64 = processes
         .iter()
@@ -257,6 +306,7 @@ fn rebuild_charts(state: &mut AppState) {
     for proc in &processes {
         let cat = categorize(proc, &allocations, &state.os);
         let disk = proc.disk_read_bytes_per_sec + proc.disk_write_bytes_per_sec;
+        let app_name = app_label(&proc.binary_path);
         match cat {
             crate::core::model::ProcessCategory::System => {
                 sys_cpu += proc.cpu_percent;
@@ -269,35 +319,41 @@ fn rebuild_charts(state: &mut AppState) {
                 bg_disk += disk;
             }
             crate::core::model::ProcessCategory::User => {
-                let app = app_label(&proc.binary_path);
-                let entry = user_apps.entry(app).or_insert((0.0, 0, 0));
-                entry.0 += proc.cpu_percent;
-                entry.1 += proc.rss_kb;
-                entry.2 += disk;
+                let entry = user_apps.entry(proc.launch_identity.clone()).or_insert((app_name.clone(), 0.0, 0, 0));
+                entry.1 += proc.cpu_percent;
+                entry.2 += proc.rss_kb;
+                entry.3 += disk;
             }
         }
     }
 
-    let mut user_apps: Vec<(String, f64, u64, u64)> = user_apps
+    let mut user_apps: Vec<(String, String, f64, u64, u64)> = user_apps
         .into_iter()
-        .map(|(name, (cpu, mem, disk))| (name, cpu, mem, disk))
+        .map(|(li, (name, cpu, mem, disk))| (li, name, cpu, mem, disk))
         .collect();
     // Per stories.md, every user app is its own segment. Order by CPU so the
     // heaviest apps are drawn first; the pie itself is order-independent.
-    user_apps.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    user_apps.sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
+
+    // Record segment -> launch_identity mapping for context menu hit-testing.
+    for (li, name, _, _, _) in &user_apps {
+        segment_identities.insert(("Processor".to_string(), name.clone()), li.clone());
+        segment_identities.insert(("Memory".to_string(), name.clone()), li.clone());
+        segment_identities.insert(("Storage".to_string(), name.clone()), li.clone());
+    }
 
     let user_proc: Vec<(String, f64)> =
-        user_apps.iter().map(|(n, c, _, _)| (n.clone(), *c)).collect();
+        user_apps.iter().map(|(_, n, c, _, _)| (n.clone(), *c)).collect();
     // Memory is expressed as a percentage of total system RAM.
     let user_mem: Vec<(String, f64, u64)> = user_apps
         .iter()
-        .map(|(n, _, m, _)| {
+        .map(|(_, n, _, m, _)| {
             let pct = if mem_denom_kb > 0 { (*m as f64 / mem_denom_kb as f64) * 100.0 } else { 0.0 };
             (n.clone(), pct, *m)
         })
         .collect();
     let user_disk: Vec<(String, u64)> =
-        user_apps.iter().map(|(n, _, _, d)| (n.clone(), *d)).collect();
+        user_apps.iter().map(|(_, n, _, _, d)| (n.clone(), *d)).collect();
 
     let total_cpu: f64 = processes.iter().map(|p| p.cpu_percent).sum();
 
@@ -334,6 +390,9 @@ fn rebuild_charts(state: &mut AppState) {
         alert_state: AlertState::Normal,
     });
     evaluate(&mut charts, &state.settings.borrow());
+
+    // Persist segment -> launch_identity mapping for context menu hit-testing.
+    *state.segment_identities.borrow_mut() = segment_identities;
 }
 
 /// Friendly app label: the executable's file name.
@@ -511,6 +570,224 @@ fn draw_placeholder(cr: &cairo::Context, width: f64, height: f64, title: &str) {
     let h = extents.height();
     cr.move_to(width / 2.0 - w / 2.0, height / 2.0 - 8.0 + h / 4.0);
     let _ = cr.show_text(title);
+}
+
+/// Determine which pie segment (if any) is under the given screen coordinates.
+/// Returns the segment name if a segment is under the position.
+fn segment_at_position(
+    chart: &PieChartData,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+) -> Option<String> {
+    let center_x = width / 2.0;
+    let center_y = height / 2.0 - 8.0;
+    let radius = width.min(height) * 0.32;
+
+    let dx = x - center_x;
+    let dy = y - center_y;
+    let dist = (dx * dx + dy * dy).sqrt();
+
+    if dist > radius || dist < 10.0 {
+        return None;
+    }
+
+    let total: f64 = match chart.title.as_str() {
+        "Memory" => chart.segments.iter().map(|s| s.mem_percent).sum(),
+        "Storage" => chart.segments.iter().map(|s| s.disk_activity_bps as f64).sum(),
+        _ => chart.segments.iter().map(|s| s.cpu_percent).sum(),
+    };
+
+    if total <= 0.0 {
+        return None;
+    }
+
+    // Click angle in cairo terms: atan2(dy, dx) where dy increases downward
+    // 0 = right, PI/2 = down, PI = left, 3PI/2 = up
+    let mut angle = dy.atan2(dx);
+    if angle < 0.0 {
+        angle += 2.0 * std::f64::consts::PI;
+    }
+
+    // Segments start at -PI/2 (up, i.e., 3PI/2) and sweep clockwise
+    let mut start_angle = 3.0 * std::f64::consts::PI / 2.0;
+
+    for seg in chart.segments.iter() {
+        let value = match chart.title.as_str() {
+            "Memory" => seg.mem_percent,
+            "Storage" => seg.disk_activity_bps as f64,
+            _ => seg.cpu_percent,
+        };
+        let sweep = (value / total) * 2.0 * std::f64::consts::PI;
+        if sweep <= 0.0 {
+            continue;
+        }
+
+        let seg_end = start_angle + sweep;
+
+        let in_segment = if seg_end <= 2.0 * std::f64::consts::PI {
+            angle >= start_angle && angle <= seg_end
+        } else {
+            angle >= start_angle || angle <= seg_end - 2.0 * std::f64::consts::PI
+        };
+
+        if in_segment {
+            return Some(seg.name.clone());
+        }
+
+        start_angle = seg_end;
+    }
+
+    None
+}
+
+/// Show a context menu over the given widget, offering to move the right-clicked
+/// app to User, Background, or System. On selection, upserts the override into
+/// the DB and triggers a chart rebuild.
+fn show_category_menu(
+    parent: &gtk4::DrawingArea,
+    state: &Rc<RefCell<AppState>>,
+) {
+    let target = state.borrow().right_click_target.borrow().clone();
+    let (_chart_title, seg_name, launch_identity) = match target {
+        Some(t) => t,
+        None => return,
+    };
+
+    let popover = Popover::new();
+    popover.set_parent(parent);
+    popover.set_position(gtk4::PositionType::Bottom);
+
+    let box_ = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .spacing(4)
+        .margin_top(6)
+        .margin_bottom(6)
+        .margin_start(6)
+        .margin_end(6)
+        .build();
+
+    let header = gtk4::Label::builder()
+        .label(&format!("Move \"{}\" to category:", seg_name))
+        .halign(gtk4::Align::Center)
+        .margin_bottom(4)
+        .build();
+    header.set_markup(&format!("<b>{}</b>", header.text()));
+    box_.append(&header);
+
+    for (cat_label, cat) in [
+        ("User", ProcessCategory::User),
+        ("Background", ProcessCategory::Background),
+        ("System", ProcessCategory::System),
+    ] {
+        let state_btn = state.clone();
+        let li_btn = launch_identity.clone();
+        let os_btn = state.borrow().os.clone();
+        let btn = gtk4::Button::with_label(cat_label);
+        btn.connect_clicked(move |_| {
+            let mut state = state_btn.borrow_mut();
+            let _ = state.db.upsert_allocation(&crate::core::model::AppAllocation {
+                id: None,
+                launch_identity: li_btn.clone(),
+                category: cat,
+                os: os_btn.clone(),
+                normal_ram_mb: None,
+                override_source: crate::core::model::OverrideSource::User,
+            });
+            *state.right_click_target.borrow_mut() = None;
+            rebuild_charts(&mut *state);
+        });
+        box_.append(&btn);
+    }
+
+    popover.set_child(Some(&box_));
+    popover.popup();
+}
+
+/// Show a settings dialog for adjusting auto-launch thresholds.
+/// Values are clamped to valid ranges, persisted to the DB, and applied
+/// immediately to the running app.
+fn show_settings_dialog(state: &Rc<RefCell<AppState>>) {
+    let current = state.borrow().settings.borrow().clone();
+
+    let dialog = gtk4::Dialog::builder()
+        .title("Settings")
+        .modal(true)
+        .destroy_with_parent(true)
+        .build();
+
+    let content = dialog.content_area();
+    content.set_margin_top(12);
+    content.set_margin_bottom(12);
+    content.set_margin_start(12);
+    content.set_margin_end(12);
+    content.set_spacing(8);
+
+    let add_row = |label: &str, value: &str| -> gtk4::Entry {
+        let row = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Horizontal)
+            .spacing(8)
+            .build();
+        let lbl = gtk4::Label::builder().label(label).halign(gtk4::Align::Start).build();
+        lbl.set_width_chars(22);
+        let entry = gtk4::Entry::builder().text(value).build();
+        entry.set_width_chars(10);
+        row.append(&lbl);
+        row.append(&entry);
+        content.append(&row);
+        entry
+    };
+
+    let cpu_entry = add_row("CPU threshold (%):", &current.cpu_threshold_percent.to_string());
+    let mem_entry = add_row("Memory threshold (%):", &current.mem_threshold_percent.to_string());
+    let disk_entry = add_row(
+        "Disk activity threshold (B/s):",
+        &current.disk_activity_threshold_bps.to_string(),
+    );
+
+    let btn_box = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Horizontal)
+        .spacing(8)
+        .hexpand(true)
+        .halign(gtk4::Align::End)
+        .build();
+    content.append(&btn_box);
+
+    let cancel_btn = gtk4::Button::with_label("Cancel");
+    let dialog_clone = dialog.clone();
+    cancel_btn.connect_clicked(move |_| {
+        dialog_clone.close();
+    });
+    btn_box.append(&cancel_btn);
+
+    let save_state = state.clone();
+    let dialog_save = dialog.clone();
+    let save_btn = gtk4::Button::with_label("Save");
+    save_btn.add_css_class("suggested-action");
+    save_btn.connect_clicked(move |_| {
+        let cpu = cpu_entry.text().as_str().parse::<f64>().unwrap_or(current.cpu_threshold_percent);
+        let mem = mem_entry.text().as_str().parse::<f64>().unwrap_or(current.mem_threshold_percent);
+        let disk = disk_entry.text().as_str().parse::<u64>().unwrap_or(current.disk_activity_threshold_bps);
+
+        let new_settings = crate::core::model::clamp_settings(&Settings {
+            cpu_threshold_percent: cpu,
+            mem_threshold_percent: mem,
+            disk_activity_threshold_bps: disk,
+            window_width: current.window_width,
+            window_height: current.window_height,
+        });
+
+        let mut state = save_state.borrow_mut();
+        let _ = state.db.save_settings(&new_settings);
+        *state.settings.borrow_mut() = new_settings;
+        drop(state);
+        rebuild_charts(&mut save_state.borrow_mut());
+        dialog_save.close();
+    });
+    btn_box.append(&save_btn);
+
+    dialog.present();
 }
 
 #[cfg(test)]
