@@ -63,13 +63,49 @@ fn build_ui(app: &Application, state: Rc<RefCell<AppState>>) {
         .build();
     box_.append(&subtitle);
 
+    // Traditional menu bar: Settings, Manage Allocations, About, Quit.
+    let menu_box = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Horizontal)
+        .spacing(0)
+        .halign(gtk4::Align::Start)
+        .build();
+    box_.append(&menu_box);
+
+    // Settings menu item.
+    let settings_state = state.clone();
     let settings_btn = gtk4::Button::with_label("Settings");
     settings_btn.set_halign(gtk4::Align::Start);
-    let settings_state = state.clone();
     settings_btn.connect_clicked(move |_| {
         show_settings_dialog(&settings_state);
     });
-    box_.append(&settings_btn);
+    menu_box.append(&settings_btn);
+
+    // Manage Allocations menu item.
+    let alloc_state = state.clone();
+    let alloc_btn = gtk4::Button::with_label("Manage Allocations");
+    alloc_btn.set_halign(gtk4::Align::Start);
+    alloc_btn.connect_clicked(move |_| {
+        show_allocation_manager(&alloc_state);
+    });
+    menu_box.append(&alloc_btn);
+
+    // About menu item.
+    let about_state = state.clone();
+    let about_btn = gtk4::Button::with_label("About");
+    about_btn.set_halign(gtk4::Align::Start);
+    about_btn.connect_clicked(move |_| {
+        show_about_dialog(&about_state);
+    });
+    menu_box.append(&about_btn);
+
+    // Quit menu item.
+    let window_quit = window.clone();
+    let quit_btn = gtk4::Button::with_label("Quit");
+    quit_btn.set_halign(gtk4::Align::Start);
+    quit_btn.connect_clicked(move |_| {
+        window_quit.close();
+    });
+    menu_box.append(&quit_btn);
 
     let end_btn = gtk4::Button::with_label("End Top Process");
     end_btn.set_halign(gtk4::Align::Start);
@@ -79,14 +115,6 @@ fn build_ui(app: &Application, state: Rc<RefCell<AppState>>) {
         show_end_process_confirmation(&end_state);
     });
     box_.append(&end_btn);
-
-    let alloc_btn = gtk4::Button::with_label("Manage Allocations");
-    alloc_btn.set_halign(gtk4::Align::Start);
-    let alloc_state = state.clone();
-    alloc_btn.connect_clicked(move |_| {
-        show_allocation_manager(&alloc_state);
-    });
-    box_.append(&alloc_btn);
 
     let top_label = gtk4::Label::builder()
         .label("")
@@ -826,6 +854,20 @@ fn show_end_process_confirmation(state: &Rc<RefCell<AppState>>) {
         dlg.close();
     });
 
+    dialog.present();
+}
+
+/// Show an about dialog with app information.
+fn show_about_dialog(_state: &Rc<RefCell<AppState>>) {
+    let dialog = gtk4::MessageDialog::builder()
+        .modal(true)
+        .destroy_with_parent(true)
+        .message_type(gtk4::MessageType::Info)
+        .buttons(gtk4::ButtonsType::Ok)
+        .title("About Why Slow")
+        .text("Why Slow")
+        .secondary_text("A lightweight GTK4 app that shows Processor, Memory, and Storage usage as pie charts to help you understand why your computer is slow.")
+        .build();
     dialog.present();
 }
 
