@@ -1,6 +1,6 @@
 # EPIC_001_Linux_GUI
 
-## As a non-technical Linux user, I want a GUI app that opens automatically when my system is resource constrained so I can see what is consuming my compute resources and take action.
+## US-001 As a non-technical Linux user, I want a GUI app that opens automatically when my system is resource constrained so I can see what is consuming my compute resources and take action.
 
 ### Acceptance criteria
 - The app launches automatically when CPU, memory, or disk usage crosses a configurable threshold indicating the system is resource constrained.
@@ -10,7 +10,7 @@
 - The app includes a simple button to end or pause the top resource-consuming process, with a confirmation dialog.
 - The app does not itself consume significant CPU or memory while running.
 
-## As a non-technical user, I want to see resource usage as three side-by-side pie charts titled "Processor", "Memory", and "Storage" so I can quickly tell what is consuming my resources without scrolling through long lists.
+## US-002 As a non-technical user, I want to see resource usage as three side-by-side pie charts titled "Processor", "Memory", and "Storage" so I can quickly tell what is consuming my resources without scrolling through long lists.
 
 ### Acceptance criteria
 - Three pie charts are displayed side-by-side, titled "Processor", "Memory", and "Storage".
@@ -33,7 +33,7 @@
 - Storage activity must not be highlighted as busy if the activity is caused by memory swapping.
 - The pie charts use plain-language labels so a non-technical user can tell what is normal and what is not without scrolling.
 
-## As a non-technical user, I want the app to show resource usage in simple terms without technical jargon so I can understand what is happening without prior knowledge.
+## US-003 As a non-technical user, I want the app to show resource usage in simple terms without technical jargon so I can understand what is happening without prior knowledge.
 
 ### Acceptance criteria
 - CPU, memory, and disk usage are shown as percentages with plain-language labels (for example, "Memory: 92% full").
@@ -42,7 +42,7 @@
 - A short, plain-language explanation appears for the top resource user, describing what it likely is and whether it is safe to stop.
 - All text uses short sentences and common words appropriate for a non-technical audience.
 
-## As a user whose system is slow and unresponsive, I want the app to be lightweight and quick to open so it does not make the resource problem worse.
+## US-004 As a user whose system is slow and unresponsive, I want the app to be lightweight and quick to open so it does not make the resource problem worse.
 
 ### Acceptance criteria
 - The app window appears within a few seconds of being triggered.
@@ -50,7 +50,7 @@
 - The app does not require network access or external dependencies beyond GTK and standard Linux libraries.
 - The app remains responsive even when the system is under heavy load.
 
-## As a user, I want to be able to open the app manually from my desktop menu or panel so I can check resources anytime.
+## US-005 As a user, I want to be able to open the app manually from my desktop menu or panel so I can check resources anytime.
 
 ### Acceptance criteria
 - The app installs a desktop entry file so it appears in the system applications menu.
@@ -58,7 +58,7 @@
 - Clicking the menu entry launches the GTK window immediately.
 - The app can also be launched from a terminal with a simple command.
 
-## As a user, I want to configure the thresholds that trigger the automatic launch so the app matches my system and preferences.
+## US-006 As a user, I want to configure the thresholds that trigger the automatic launch so the app matches my system and preferences.
 
 ### Acceptance criteria
 - A settings screen lets the user adjust CPU, memory, and disk usage thresholds for automatic launch.
@@ -66,7 +66,7 @@
 - Settings are saved to a local config file and persist between sessions.
 - The settings screen is part of the same GTK window and uses simple controls (sliders or number inputs).
 
-## As a maintainer, I want to store and update process category allocations so the app can correctly categorize processes, group multiple binaries as one app, handle renamed binaries, support other OSes, and store extra properties such as normal RAM usage.
+## US-007 As a maintainer, I want to store and update process category allocations so the app can correctly categorize processes, group multiple binaries as one app, handle renamed binaries, support other OSes, and store extra properties such as normal RAM usage.
 
 ### Acceptance criteria
 - Process allocations are stored in a local config/data file mapping binary paths to a category (User, Background, or System), for example /usr/bin/docker-proxy as "Background".
@@ -77,7 +77,7 @@
 - The app loads these allocations at startup and can reload them at runtime so updates take effect without restarting.
 - When a running binary is not found in the allocations file, the app categorises it according to the existing category definitions: User (has a GUI window started from a menu), Background (installed process, possibly with a systray icon but no open window), or System (installed with the OS, not optional from the user's point of view).
 
-## As a maintainer, I want the repo structured so the DB and shared logic are usable by Linux, Windows, and Mac versions, with the same code compiling to separate OS binaries, no large runtime environments (such as Java, Perl, or Python), and a small binary suitable for already-slow computers.
+## US-008 As a maintainer, I want the repo structured so the DB and shared logic are usable by Linux, Windows, and Mac versions, with the same code compiling to separate OS binaries, no large runtime environments (such as Java, Perl, or Python), and a small binary suitable for already-slow computers.
 
 ### Acceptance criteria
 - The repo separates OS-agnostic core logic (DB schema, process categorization rules, pie-chart data model) from OS-specific code.
@@ -88,7 +88,7 @@
 - The compiled binary is small (minimal dependencies) so it can be placed on and run from a computer that is already resource constrained.
 - Build configuration produces distinct binaries per target OS from the same source tree.
 
-## As a user, I want to move an app to a different category by right-clicking its pie chart segment and choosing "Move to category > [category]" so I can correct how the app classifies a process.
+## US-009 As a user, I want to move an app to a different category by right-clicking its pie chart segment and choosing "Move to category > [category]" so I can correct how the app classifies a process.
 
 ### Acceptance criteria
 - Right-clicking a pie chart segment opens a context menu with a "Move to category" submenu.

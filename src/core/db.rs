@@ -156,3 +156,185 @@ fn parse_u64(opt: Option<String>, default: u64) -> u64 {
 fn parse_i32(opt: Option<String>, default: i32) -> i32 {
     opt.and_then(|s| s.parse().ok()).unwrap_or(default)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::model::*;
+    use std::env;
+
+    fn temp_db_path(name: &str) -> std::path::PathBuf {
+        let mut p = env::temp_dir();
+        p.push(format!("why_slow_test_{}_{}.db", name, std::process::id()));
+        p
+    }
+
+    fn test_alloc() -> AppAllocation {
+        AppAllocation {
+            id: None,
+            launch_identity: "firefox".to_string(),
+            category: ProcessCategory::User,
+            os: "linux".to_string(),
+            normal_ram_mb: Some(500),
+            override_source: OverrideSource::User,
+        }
+    }
+
+    #[test]
+    fn open_creates_tables() {
+        let path = temp_db_path("tables");
+        let _ = std::fs::remove_file(&path);
+        let db = DefinitionsDb::open(&path).expect("open db");
+        // If tables didn't exist, subsequent queries would fail; they succeed.
+        let allocs = db.load_allocations("linux").expect("load empty");
+        assert_eq!(allocs.len(), 0);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn upsert_and_load_allocation_round_trip() {
+        let path = temp_db_path("alloc_roundtrip");
+        let _ = std::fs::remove_file(&path);
+        let mut db = DefinitionsDb::open(&path).expect("open db");
+        let alloc = test_alloc();
+        db.upsert_allocation(&alloc).expect("upsert");
+        let loaded = db.load_allocations("linux").expect("load");
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].launch_identity, "firefox");
+        assert_eq!(loaded[0].category, ProcessCategory::User);
+        assert_eq!(loaded[0].os, "linux");
+        assert_eq!(loaded[0].normal_ram_mb, Some(500));
+        assert_eq!(loaded[0].override_source, OverrideSource::User);
+        assert!(loaded[0].id.is_some(), "id should be assigned");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn load_allocations_filters_by_os() {
+        let path = temp_db_path("alloc_filter");
+        let _ = std::fs::remove_file(&path);
+        let mut db = DefinitionsDb::open(&path).expect("open db");
+        db.upsert_allocation(&AppAllocation {
+            id: None,
+            launch_identity: "app".to_string(),
+            category: ProcessCategory::User,
+            os: "linux".to_string(),
+            normal_ram_mb: None,
+            override_source: OverrideSource::System,
+        })
+        .expect("upsert linux");
+        db.upsert_allocation(&AppAllocation {
+            id: None,
+            launch_identity: "app".to_string(),
+            category: ProcessCategory::System,
+            os: "windows".to_string(),
+            normal_ram_mb: None,
+            override_source: OverrideSource::System,
+        })
+        .expect("upsert windows");
+        let linux_allocs = db.load_allocations("linux").expect("load linux");
+        assert_eq!(linux_allocs.len(), 1);
+        assert_eq!(linux_allocs[0].category, ProcessCategory::User);
+        let windows_allocs = db.load_allocations("windows").expect("load windows");
+        assert_eq!(windows_allocs.len(), 1);
+        assert_eq!(windows_allocs[0].category, ProcessCategory::System);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn upsert_allocation_updates_existing_row() {
+        let path = temp_db_path("alloc_update");
+        let _ = std::fs::remove_file(&path);
+        let mut db = DefinitionsDb::open(&path).expect("open db");
+        db.upsert_allocation(&AppAllocation {
+            id: None,
+            launch_identity: "app".to_string(),
+            category: ProcessCategory::System,
+            os: "linux".to_string(),
+            normal_ram_mb: None,
+            override_source: OverrideSource::System,
+        })
+        .expect("upsert 1");
+        db.upsert_allocation(&AppAllocation {
+            id: None,
+            launch_identity: "app".to_string(),
+            category: ProcessCategory::User,
+            os: "linux".to_string(),
+            normal_ram_mb: Some(999),
+            override_source: OverrideSource::User,
+        })
+        .expect("upsert 2");
+        let loaded = db.load_allocations("linux").expect("load");
+        assert_eq!(loaded.len(), 1, "should update not insert duplicate");
+        assert_eq!(loaded[0].category, ProcessCategory::User);
+        assert_eq!(loaded[0].normal_ram_mb, Some(999));
+        assert_eq!(loaded[0].override_source, OverrideSource::User);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn load_settings_defaults_when_empty() {
+        let path = temp_db_path("settings_defaults");
+        let _ = std::fs::remove_file(&path);
+        let db = DefinitionsDb::open(&path).expect("open db");
+        let settings = db.load_settings().expect("load settings");
+        assert_eq!(settings.cpu_threshold_percent, 85.0);
+        assert_eq!(settings.mem_threshold_percent, 90.0);
+        assert_eq!(settings.disk_activity_threshold_bps, 50_000_000);
+        assert_eq!(settings.window_width, 900);
+        assert_eq!(settings.window_height, 600);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn save_and_load_settings_round_trip() {
+        let path = temp_db_path("settings_roundtrip");
+        let _ = std::fs::remove_file(&path);
+        let mut db = DefinitionsDb::open(&path).expect("open db");
+        let settings = Settings {
+            cpu_threshold_percent: 70.0,
+            mem_threshold_percent: 80.0,
+            disk_activity_threshold_bps: 10_000_000,
+            window_width: 1024,
+            window_height: 768,
+        };
+        db.save_settings(&settings).expect("save settings");
+        let loaded = db.load_settings().expect("load settings");
+        assert_eq!(loaded.cpu_threshold_percent, 70.0);
+        assert_eq!(loaded.mem_threshold_percent, 80.0);
+        assert_eq!(loaded.disk_activity_threshold_bps, 10_000_000);
+        assert_eq!(loaded.window_width, 1024);
+        assert_eq!(loaded.window_height, 768);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn save_settings_overrides_existing() {
+        let path = temp_db_path("settings_override");
+        let _ = std::fs::remove_file(&path);
+        let mut db = DefinitionsDb::open(&path).expect("open db");
+        let s1 = Settings {
+            cpu_threshold_percent: 50.0,
+            mem_threshold_percent: 50.0,
+            disk_activity_threshold_bps: 1,
+            window_width: 100,
+            window_height: 100,
+        };
+        db.save_settings(&s1).expect("save 1");
+        let s2 = Settings {
+            cpu_threshold_percent: 99.0,
+            mem_threshold_percent: 99.0,
+            disk_activity_threshold_bps: 2,
+            window_width: 200,
+            window_height: 200,
+        };
+        db.save_settings(&s2).expect("save 2");
+        let loaded = db.load_settings().expect("load");
+        assert_eq!(loaded.cpu_threshold_percent, 99.0);
+        assert_eq!(loaded.mem_threshold_percent, 99.0);
+        assert_eq!(loaded.disk_activity_threshold_bps, 2);
+        assert_eq!(loaded.window_width, 200);
+        assert_eq!(loaded.window_height, 200);
+        let _ = std::fs::remove_file(&path);
+    }
+}

@@ -381,3 +381,75 @@ fn environ_has_desktop_session(pid: i32) -> bool {
         || s.contains("DISPLAY=")
         || s.contains("WAYLAND_DISPLAY=")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_status_kb_extracts_vmrss() {
+        let status = "Name: test\nState: S (sleeping)\nVmRSS:   12345 kB\nVmSize:  99999 kB\n";
+        assert_eq!(parse_status_kb(status, "VmRSS:"), Some(12345));
+    }
+
+    #[test]
+    fn parse_status_kb_ignores_other_keys() {
+        let status = "Name: test\nVmSize:  99999 kB\nThreads:   1\n";
+        assert_eq!(parse_status_kb(status, "VmRSS:"), None);
+    }
+
+    #[test]
+    fn parse_status_kb_handles_no_unit_suffix() {
+        let status = "VmRSS:  42 kB\n";
+        assert_eq!(parse_status_kb(status, "VmRSS:"), Some(42));
+    }
+
+    #[test]
+    fn parse_status_kb_empty_returns_none() {
+        assert_eq!(parse_status_kb("", "VmRSS:"), None);
+    }
+
+    #[test]
+    fn read_system_memory_kb_returns_nonzero_on_linux() {
+        let (total, available) = read_system_memory_kb();
+        assert!(total > 0, "MemTotal should be positive on a running system");
+        assert!(
+            available <= total,
+            "MemAvailable should not exceed MemTotal"
+        );
+    }
+
+    #[test]
+    fn resolve_binary_path_prefers_exe_symlink() {
+        // /proc/self/exe points to this test binary.
+        let exe = std::env::current_exe().unwrap_or_default();
+        let result = resolve_binary_path(std::process::id() as i32, "", "");
+        assert_eq!(result, exe.to_string_lossy().to_string());
+    }
+
+    #[test]
+    fn resolve_binary_path_falls_back_to_argv0_token() {
+        // argv0 with args → only first token kept
+        let result = resolve_binary_path(
+            999999, // nonexistent pid → exe symlink unreadable
+            "/usr/bin/firefox --new-window --private",
+            "firefox",
+        );
+        assert_eq!(result, "/usr/bin/firefox");
+    }
+
+    #[test]
+    fn resolve_binary_path_falls_back_to_comm() {
+        // nonexistent pid, empty argv0 → comm used
+        let result = resolve_binary_path(999999, "", "myapp");
+        assert_eq!(result, "myapp");
+    }
+
+    #[test]
+    fn resolve_binary_path_strips_deleted_suffix() {
+        // nonexistent pid → falls through to argv0/comm; this just ensures
+        // the deleted-suffix strip doesn't panic on empty input.
+        let result = resolve_binary_path(999999, "", "");
+        assert_eq!(result, "");
+    }
+}

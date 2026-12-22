@@ -85,3 +85,201 @@ pub struct AppAggregate {
     pub total_disk_bps: u64,
     pub has_gui_window: bool,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::model::*;
+
+    fn make_proc(
+        pid: i32,
+        binary_path: &str,
+        launch_identity: &str,
+        has_gui: bool,
+        cpu: f64,
+        rss: u64,
+        read_bps: u64,
+        write_bps: u64,
+    ) -> ProcessInfo {
+        ProcessInfo {
+            pid,
+            binary_path: binary_path.to_string(),
+            launch_identity: launch_identity.to_string(),
+            cmdline: vec![launch_identity.to_string()],
+            has_gui_window: has_gui,
+            cpu_percent: cpu,
+            rss_kb: rss,
+            disk_read_bytes_per_sec: read_bps,
+            disk_write_bytes_per_sec: write_bps,
+        }
+    }
+
+    #[test]
+    fn categorize_by_definition_gui_window_is_user() {
+        let proc = make_proc(1,"/usr/bin/firefox", "firefox", true, 10.0, 0, 0, 0);
+        assert_eq!(categorize_by_definition(&proc), ProcessCategory::User);
+    }
+
+    #[test]
+    fn categorize_by_definition_usr_bin_system_no_window() {
+        let proc = make_proc(1,"/usr/bin/sshd", "sshd", false, 10.0, 0, 0, 0);
+        assert_eq!(categorize_by_definition(&proc), ProcessCategory::System);
+    }
+
+    #[test]
+    fn categorize_by_definition_bin_system_no_window() {
+        let proc = make_proc(1,"/bin/ls", "ls", false, 10.0, 0, 0, 0);
+        assert_eq!(categorize_by_definition(&proc), ProcessCategory::System);
+    }
+
+    #[test]
+    fn categorize_by_definition_sbin_system_no_window() {
+        let proc = make_proc(1,"/sbin/init", "init", false, 10.0, 0, 0, 0);
+        assert_eq!(categorize_by_definition(&proc), ProcessCategory::System);
+    }
+
+    #[test]
+    fn categorize_by_definition_opt_is_background() {
+        let proc = make_proc(1,"/opt/google/chrome/chrome", "chrome", false, 10.0, 0, 0, 0);
+        assert_eq!(categorize_by_definition(&proc), ProcessCategory::Background);
+    }
+
+    #[test]
+    fn categorize_by_definition_home_is_background() {
+        let proc = make_proc(1,"/home/user/app", "app", false, 10.0, 0, 0, 0);
+        assert_eq!(categorize_by_definition(&proc), ProcessCategory::Background);
+    }
+
+    #[test]
+    fn categorize_by_definition_usr_local_is_system() {
+        // /usr/local/ starts with /usr/, so it matches the System rule first.
+        let proc = make_proc(1,"/usr/local/bin/app", "app", false, 10.0, 0, 0, 0);
+        assert_eq!(categorize_by_definition(&proc), ProcessCategory::System);
+    }
+
+    #[test]
+    fn categorize_by_definition_unknown_path_is_system() {
+        let proc = make_proc(1,"/var/lib/something", "something", false, 10.0, 0, 0, 0);
+        assert_eq!(categorize_by_definition(&proc), ProcessCategory::System);
+    }
+
+    #[test]
+    fn categorize_allocation_override_takes_precedence() {
+        let proc = make_proc(1,"/opt/custom/app", "app", false, 10.0, 0, 0, 0);
+        // Without override → Background (/opt/)
+        assert_eq!(
+            categorize(&proc, &[], "linux"),
+            ProcessCategory::Background
+        );
+        // With User override → User
+        let allocations = vec![AppAllocation {
+            id: None,
+            launch_identity: "app".to_string(),
+            category: ProcessCategory::User,
+            os: "linux".to_string(),
+            normal_ram_mb: Some(100),
+            override_source: OverrideSource::User,
+        }];
+        assert_eq!(
+            categorize(&proc, &allocations, "linux"),
+            ProcessCategory::User
+        );
+    }
+
+    #[test]
+    fn categorize_allocation_os_filtered() {
+        let proc = make_proc(1,"/opt/custom/app", "app", false, 10.0, 0, 0, 0);
+        let allocations = vec![AppAllocation {
+            id: None,
+            launch_identity: "app".to_string(),
+            category: ProcessCategory::User,
+            os: "windows".to_string(),
+            normal_ram_mb: None,
+            override_source: OverrideSource::User,
+        }];
+        // os mismatch → falls back to Background (/opt/)
+        assert_eq!(
+            categorize(&proc, &allocations, "linux"),
+            ProcessCategory::Background
+        );
+    }
+
+    #[test]
+    fn group_into_apps_merges_same_identity() {
+        let p1 = make_proc(1, "/usr/bin/firefox", "firefox", true, 10.0, 100, 10, 20);
+        let p2 = make_proc(2, "/usr/bin/firefox", "firefox", true, 20.0, 200, 30, 40);
+        let apps = group_into_apps(&[p1, p2], &[], "linux");
+        assert_eq!(apps.len(), 1);
+        assert_eq!(apps[0].launch_identity, "firefox");
+        assert_eq!(apps[0].binary_path, "/usr/bin/firefox");
+        assert_eq!(apps[0].pids, vec![1, 2]);
+        assert_eq!(apps[0].total_cpu, 30.0);
+        assert_eq!(apps[0].total_rss_kb, 300);
+        assert_eq!(apps[0].total_disk_bps, 100);
+        assert!(apps[0].has_gui_window);
+        assert_eq!(apps[0].category, ProcessCategory::User);
+    }
+
+    #[test]
+    fn group_into_apps_separate_profiles_stay_separate() {
+        let p_default = make_proc(1,
+            "/usr/bin/chrome",
+            "chrome --profile-directory=Default",
+            true,
+            10.0,
+            100,
+            0,
+            0,
+        );
+        let p_work = make_proc(1,
+            "/usr/bin/chrome",
+            "chrome --profile-directory=Work",
+            true,
+            5.0,
+            50,
+            0,
+            0,
+        );
+        let apps = group_into_apps(&[p_default, p_work], &[], "linux");
+        assert_eq!(apps.len(), 2);
+        let identities: Vec<&str> = apps
+            .iter()
+            .map(|a| a.launch_identity.as_str())
+            .collect();
+        assert!(identities.contains(&"chrome --profile-directory=Default"));
+        assert!(identities.contains(&"chrome --profile-directory=Work"));
+    }
+
+    #[test]
+    fn group_into_apps_sorted_by_cpu_descending() {
+        let p_low = make_proc(1,"/a", "a", false, 5.0, 0, 0, 0);
+        let p_high = make_proc(1,"/b", "b", false, 50.0, 0, 0, 0);
+        let apps = group_into_apps(&[p_low, p_high], &[], "linux");
+        assert_eq!(apps.len(), 2);
+        assert_eq!(apps[0].launch_identity, "b");
+        assert_eq!(apps[0].total_cpu, 50.0);
+        assert_eq!(apps[1].launch_identity, "a");
+        assert_eq!(apps[1].total_cpu, 5.0);
+    }
+
+    #[test]
+    fn group_into_apps_allocation_override_applies() {
+        let proc = make_proc(1,"/opt/custom/app", "app", false, 10.0, 0, 0, 0);
+        let allocations = vec![AppAllocation {
+            id: None,
+            launch_identity: "app".to_string(),
+            category: ProcessCategory::System,
+            os: "linux".to_string(),
+            normal_ram_mb: None,
+            override_source: OverrideSource::System,
+        }];
+        let apps = group_into_apps(&[proc], &allocations, "linux");
+        assert_eq!(apps[0].category, ProcessCategory::System);
+    }
+
+    #[test]
+    fn group_into_apps_empty_input() {
+        let apps = group_into_apps(&[], &[], "linux");
+        assert!(apps.is_empty());
+    }
+}

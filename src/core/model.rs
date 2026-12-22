@@ -114,3 +114,61 @@ pub fn warning_message(title: &str) -> Option<&'static str> {
         _ => None,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn process_category_labels() {
+        assert_eq!(ProcessCategory::User.label(), "User");
+        assert_eq!(ProcessCategory::Background.label(), "Background");
+        assert_eq!(ProcessCategory::System.label(), "System");
+    }
+
+    #[test]
+    fn process_category_display() {
+        assert_eq!(ProcessCategory::User.to_string(), "User");
+        assert_eq!(ProcessCategory::Background.to_string(), "Background");
+        assert_eq!(ProcessCategory::System.to_string(), "System");
+    }
+
+    #[test]
+    fn override_source_display() {
+        assert_eq!(OverrideSource::System.to_string(), "system");
+        assert_eq!(OverrideSource::User.to_string(), "user");
+    }
+
+    #[test]
+    fn alert_state_is_busy() {
+        assert!(!AlertState::Normal.is_busy());
+        assert!(AlertState::Busy.is_busy());
+    }
+
+    #[test]
+    fn warning_message_returns_correct_messages() {
+        assert_eq!(
+            warning_message("Processor"),
+            Some("Processors are very busy. Can you close some of these apps?")
+        );
+        assert_eq!(
+            warning_message("Memory"),
+            Some("Working memory is fully used. Can you close some of these apps?")
+        );
+        assert_eq!(
+            warning_message("Storage"),
+            Some("Data storage is very busy. Can you close some of these apps?")
+        );
+        assert_eq!(warning_message("Unknown"), None);
+    }
+
+    #[test]
+    fn settings_defaults() {
+        let s = Settings::default();
+        assert_eq!(s.cpu_threshold_percent, 85.0);
+        assert_eq!(s.mem_threshold_percent, 90.0);
+        assert_eq!(s.disk_activity_threshold_bps, 50_000_000);
+        assert_eq!(s.window_width, 900);
+        assert_eq!(s.window_height, 600);
+    }
+}

@@ -345,7 +345,7 @@ fn app_label(binary_path: &str) -> String {
         .unwrap_or_else(|| binary_path.to_string())
 }
 
-fn build_segments(user: &[(String, f64)], sys: f64, bg: f64, _total: f64) -> Vec<crate::core::model::Segment> {
+pub fn build_segments(user: &[(String, f64)], sys: f64, bg: f64, _total: f64) -> Vec<crate::core::model::Segment> {
     let mut out = Vec::new();
     if sys > 0.0 {
         out.push(make_seg("System", crate::core::model::ProcessCategory::System, sys, 0.0, 0));
@@ -359,7 +359,7 @@ fn build_segments(user: &[(String, f64)], sys: f64, bg: f64, _total: f64) -> Vec
     out
 }
 
-fn build_mem_segments(user: &[(String, f64, u64)], sys: f64, bg: f64, total_kb: u64) -> Vec<crate::core::model::Segment> {
+pub fn build_mem_segments(user: &[(String, f64, u64)], sys: f64, bg: f64, total_kb: u64) -> Vec<crate::core::model::Segment> {
     let mut out = Vec::new();
     if total_kb > 0 {
         if sys > 0.0 {
@@ -377,7 +377,7 @@ fn build_mem_segments(user: &[(String, f64, u64)], sys: f64, bg: f64, total_kb: 
     out
 }
 
-fn build_disk_segments(user: &[(String, u64)], sys: f64, bg: f64, total: f64) -> Vec<crate::core::model::Segment> {
+pub fn build_disk_segments(user: &[(String, u64)], sys: f64, bg: f64, total: f64) -> Vec<crate::core::model::Segment> {
     let mut out = Vec::new();
     if total > 0.0 {
         if sys > 0.0 {
@@ -511,4 +511,136 @@ fn draw_placeholder(cr: &cairo::Context, width: f64, height: f64, title: &str) {
     let h = extents.height();
     cr.move_to(width / 2.0 - w / 2.0, height / 2.0 - 8.0 + h / 4.0);
     let _ = cr.show_text(title);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::model::*;
+
+    #[test]
+    fn app_label_returns_file_name() {
+        assert_eq!(app_label("/usr/bin/firefox"), "firefox");
+        assert_eq!(app_label("/opt/google/chrome/chrome"), "chrome");
+        assert_eq!(app_label("/home/user/my app"), "my app");
+        assert_eq!(app_label(""), "");
+    }
+
+    #[test]
+    fn short_name_truncates_long_names() {
+        let long = "this_is_a_very_long_process_name";
+        let short = short_name(long);
+        assert_eq!(short, "this_is_a_very…");
+        assert!(short.len() <= long.len());
+    }
+
+    #[test]
+    fn short_name_keeps_short_names() {
+        assert_eq!(short_name("firefox"), "firefox");
+        assert_eq!(short_name("chrome"), "chrome");
+        // Exactly 16 chars → not truncated
+        let exactly16 = "abcdefghijklmnop";
+        assert_eq!(short_name(exactly16), exactly16);
+        // 17 chars → truncated
+        let seventeen = "abcdefghijklmnopq";
+        assert_eq!(short_name(seventeen), "abcdefghijklmn…");
+    }
+
+    #[test]
+    fn short_name_uses_file_name_for_paths() {
+        // file_name() returns everything after the last /, then truncates.
+        assert_eq!(
+            short_name("/opt/google/chrome/chrome --type=renderer"),
+            "chrome --type=…"
+        );
+    }
+
+    #[test]
+    fn make_seg_creates_correct_segment() {
+        let seg = make_seg("test", ProcessCategory::User, 10.0, 20.0, 300);
+        assert_eq!(seg.name, "test");
+        assert_eq!(seg.category, ProcessCategory::User);
+        assert_eq!(seg.cpu_percent, 10.0);
+        assert_eq!(seg.mem_percent, 20.0);
+        assert_eq!(seg.disk_activity_bps, 300);
+    }
+
+    #[test]
+    fn build_segments_produces_system_background_user() {
+        let user = vec![("firefox".to_string(), 15.0)];
+        let segs = build_segments(&user, 5.0, 10.0, 30.0);
+        assert_eq!(segs.len(), 3);
+        assert_eq!(segs[0].name, "System");
+        assert_eq!(segs[0].category, ProcessCategory::System);
+        assert_eq!(segs[0].cpu_percent, 5.0);
+        assert_eq!(segs[1].name, "Background processes");
+        assert_eq!(segs[1].category, ProcessCategory::Background);
+        assert_eq!(segs[1].cpu_percent, 10.0);
+        assert_eq!(segs[2].name, "firefox");
+        assert_eq!(segs[2].category, ProcessCategory::User);
+        assert_eq!(segs[2].cpu_percent, 15.0);
+    }
+
+    #[test]
+    fn build_segments_omits_zero_categories() {
+        let user: Vec<(String, f64)> = Vec::new();
+        let segs = build_segments(&user, 0.0, 0.0, 0.0);
+        assert!(segs.is_empty());
+    }
+
+    #[test]
+    fn build_segments_only_system() {
+        let user: Vec<(String, f64)> = Vec::new();
+        let segs = build_segments(&user, 7.0, 0.0, 7.0);
+        assert_eq!(segs.len(), 1);
+        assert_eq!(segs[0].category, ProcessCategory::System);
+        assert_eq!(segs[0].cpu_percent, 7.0);
+    }
+
+    #[test]
+    fn build_mem_segments_normalizes_to_percentages() {
+        let user = vec![("firefox".to_string(), 50.0, 1000)];
+        let segs = build_mem_segments(&user, 500.0, 500.0, 2000);
+        // System: 500/2000 * 100 = 25%
+        // Background: 500/2000 * 100 = 25%
+        // User: 50% (passed in directly)
+        let system = segs.iter().find(|s| s.category == ProcessCategory::System).unwrap();
+        assert!((system.mem_percent - 25.0).abs() < 0.01);
+        let bg = segs.iter().find(|s| s.category == ProcessCategory::Background).unwrap();
+        assert!((bg.mem_percent - 25.0).abs() < 0.01);
+        let ff = segs.iter().find(|s| s.category == ProcessCategory::User).unwrap();
+        assert!((ff.mem_percent - 50.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn build_mem_segments_zero_total_omits_system_background() {
+        let user = vec![("firefox".to_string(), 50.0, 1000)];
+        let segs = build_mem_segments(&user, 0.0, 0.0, 0);
+        // total_kb == 0 → system/bg omitted, only user remains
+        assert_eq!(segs.len(), 1);
+        assert_eq!(segs[0].category, ProcessCategory::User);
+    }
+
+    #[test]
+    fn build_disk_segments_normalizes_to_percentages() {
+        let user = vec![("firefox".to_string(), 3000)];
+        let segs = build_disk_segments(&user, 1000.0, 1000.0, 5000.0);
+        // System: 1000/5000 * 100 = 20%
+        // Background: 1000/5000 * 100 = 20%
+        // User: 3000/5000 * 100 = 60%
+        let system = segs.iter().find(|s| s.category == ProcessCategory::System).unwrap();
+        assert!((system.disk_activity_bps as f64 - 20.0).abs() < 0.01);
+        let bg = segs.iter().find(|s| s.category == ProcessCategory::Background).unwrap();
+        assert!((bg.disk_activity_bps as f64 - 20.0).abs() < 0.01);
+        let ff = segs.iter().find(|s| s.category == ProcessCategory::User).unwrap();
+        assert!((ff.disk_activity_bps as f64 - 60.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn build_disk_segments_zero_total_omits_system_background() {
+        let user = vec![("firefox".to_string(), 3000)];
+        let segs = build_disk_segments(&user, 0.0, 0.0, 0.0);
+        assert_eq!(segs.len(), 1);
+        assert_eq!(segs[0].category, ProcessCategory::User);
+    }
 }
