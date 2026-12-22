@@ -81,83 +81,21 @@ fn build_ui(app: &Application, state: Rc<RefCell<AppState>>) {
         .build();
     box_.append(&subtitle);
 
-    // Traditional GTK4 Application menu bar via set_menubar.
-    let menu_model = gtk4::gio::Menu::new();
+    // Traditional in-window menu bar (Office 97 style): each menu is a
+    // MenuButton showing a text label, opening a dropdown popover.
+    let menu_bar = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Horizontal)
+        .spacing(0)
+        .halign(gtk4::Align::Start)
+        .margin_bottom(6)
+        .build();
+    box_.append(&menu_bar);
 
-    // File section.
-    let file_section = gtk4::gio::Menu::new();
-    let file_quit_window = window.clone();
-    let file_quit_action = gtk4::gio::SimpleAction::new("file-quit", None);
-    let file_quit_window_c = file_quit_window.clone();
-    file_quit_action.connect_activate(move |_, _| {
-        file_quit_window_c.close();
-    });
-    app.add_action(&file_quit_action);
-    file_section.append(Some("Quit"), Some("app.file-quit"));
-
-    // View section.
-    let view_pause_state = state.clone();
-    let view_pause_btn_ref = Rc::new(RefCell::new(None::<gtk4::Button>));
-    let view_pause_action = gtk4::gio::SimpleAction::new("view-pause-resume", None);
-    let view_pause_state_c = view_pause_state.clone();
-    let view_pause_btn_ref_c = view_pause_btn_ref.clone();
-    view_pause_action.connect_activate(move |_, _| {
-        let mut st = view_pause_state_c.borrow_mut();
-        let currently_paused = *st.paused.borrow();
-        *st.paused.borrow_mut() = !currently_paused;
-        let new_label = if !currently_paused { "Resume" } else { "Pause" };
-        if let Some(btn) = view_pause_btn_ref_c.borrow().as_ref() {
-            btn.set_label(new_label);
-        }
-    });
-    app.add_action(&view_pause_action);
-    let view_section = gtk4::gio::Menu::new();
-    view_section.append(Some("Pause / Resume"), Some("app.view-pause-resume"));
-
-    // Settings section.
-    let settings_state = state.clone();
-    let settings_action = gtk4::gio::SimpleAction::new("settings", None);
-    let settings_state_c = settings_state.clone();
-    settings_action.connect_activate(move |_, _| {
-        show_settings_dialog(&settings_state_c);
-    });
-    app.add_action(&settings_action);
-
-    let alloc_state = state.clone();
-    let alloc_action = gtk4::gio::SimpleAction::new("manage-allocations", None);
-    let alloc_state_c = alloc_state.clone();
-    alloc_action.connect_activate(move |_, _| {
-        show_allocation_manager(&alloc_state_c);
-    });
-    app.add_action(&alloc_action);
-    let settings_section = gtk4::gio::Menu::new();
-    settings_section.append(Some("Settings"), Some("app.settings"));
-    settings_section.append(Some("Manage Allocations"), Some("app.manage-allocations"));
-
-    // Help section.
-    let help_state = state.clone();
-    let about_action = gtk4::gio::SimpleAction::new("about", None);
-    let help_state_c = help_state.clone();
-    about_action.connect_activate(move |_, _| {
-        show_about_dialog(&help_state_c);
-    });
-    app.add_action(&about_action);
-    let help_section = gtk4::gio::Menu::new();
-    help_section.append(Some("About"), Some("app.about"));
-
-    // Build menu bar: File | View | Settings | Help
-    menu_model.append_section(None, &file_section);
-    menu_model.append_section(None, &view_section);
-    menu_model.append_section(None, &settings_section);
-    menu_model.append_section(None, &help_section);
-
-    app.set_menubar(Some(&menu_model));
-
-    // Pause/Resume toggle button (visible below menu bar).
+    // Pause/Resume toggle button (created now so menu items can update its label).
     let pause_state = state.clone();
     let pause_btn = gtk4::Button::with_label("Pause");
     pause_btn.set_halign(gtk4::Align::Start);
-    *view_pause_btn_ref.borrow_mut() = Some(pause_btn.clone());
+    let pause_btn_for_menu = pause_btn.clone();
     let pause_btn_clone = pause_btn.clone();
     pause_btn.connect_clicked(move |_| {
         let mut st = pause_state.borrow_mut();
@@ -166,6 +104,95 @@ fn build_ui(app: &Application, state: Rc<RefCell<AppState>>) {
         let new_label = if !currently_paused { "Resume" } else { "Pause" };
         pause_btn_clone.set_label(new_label);
     });
+
+    let make_menu = |label: &str, popover: &gtk4::Popover| -> gtk4::MenuButton {
+        let mb = gtk4::MenuButton::new();
+        mb.set_label(label);
+        mb.set_popover(Some(popover));
+        mb
+    };
+    let make_popover = |items: Vec<(&str, Box<dyn Fn()>)>| -> gtk4::Popover {
+        let popover = gtk4::Popover::new();
+        let popover_box = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(0)
+            .margin_top(6)
+            .margin_bottom(6)
+            .margin_start(6)
+            .margin_end(6)
+            .build();
+        for (item_label, action) in items {
+            let item_btn = gtk4::Button::with_label(item_label);
+            item_btn.set_hexpand(true);
+            item_btn.set_halign(gtk4::Align::Fill);
+            let popover_ref = popover.clone();
+            item_btn.connect_clicked(move |_| {
+                action();
+                popover_ref.popdown();
+            });
+            popover_box.append(&item_btn);
+        }
+        popover.set_child(Some(&popover_box));
+        popover
+    };
+
+    // File menu.
+    let file_quit_window = window.clone();
+    let file_popover = make_popover(vec![(
+        "Quit",
+        Box::new(move || {
+            file_quit_window.close();
+        }),
+    )]);
+    menu_bar.append(&make_menu("File", &file_popover));
+
+    // View menu.
+    let view_pause_state = state.clone();
+    let view_pause_btn = pause_btn_for_menu.clone();
+    let view_popover = make_popover(vec![(
+        "Pause / Resume",
+        Box::new(move || {
+            let mut st = view_pause_state.borrow_mut();
+            let currently_paused = *st.paused.borrow();
+            *st.paused.borrow_mut() = !currently_paused;
+            let new_label = if !currently_paused { "Resume" } else { "Pause" };
+            view_pause_btn.set_label(new_label);
+        }),
+    )]);
+    menu_bar.append(&make_menu("View", &view_popover));
+
+    // Settings menu.
+    let settings_state = state.clone();
+    let settings_popover = make_popover(vec![
+        (
+            "Settings",
+            Box::new(move || {
+                show_settings_dialog(&settings_state);
+            }) as Box<dyn Fn()>,
+        ),
+        (
+            "Manage Allocations",
+            Box::new({
+                let alloc_state = state.clone();
+                move || {
+                    show_allocation_manager(&alloc_state);
+                }
+            }) as Box<dyn Fn()>,
+        ),
+    ]);
+    menu_bar.append(&make_menu("Settings", &settings_popover));
+
+    // Help menu.
+    let help_state = state.clone();
+    let help_popover = make_popover(vec![(
+        "About",
+        Box::new(move || {
+            show_about_dialog(&help_state);
+        }),
+    )]);
+    menu_bar.append(&make_menu("Help", &help_popover));
+
+    // Pause/Resume toggle button (visible next to menu bar).
     box_.append(&pause_btn);
 
     let end_btn = gtk4::Button::with_label("End Top Process");
