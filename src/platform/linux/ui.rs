@@ -1,7 +1,7 @@
 use crate::core::db::DefinitionsDb;
 use crate::core::model::{Smoother, TopProcessInfo, warning_message, AlertState, PieChartData, ProcessCategory, Settings};
 use crate::platform::linux::proc::ProcessScanner;
-use gtk4::{prelude::*, Application, ApplicationWindow, DrawingArea, GestureClick, Popover, MessageDialog, MessageType, ButtonsType, ResponseType};
+use gtk4::{prelude::*, Application, ApplicationWindow, DrawingArea, GestureClick, MessageDialog, MessageType, ButtonsType, ResponseType};
 use libc;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -16,8 +16,9 @@ pub struct AppState {
     pub right_click_target: Rc<RefCell<Option<(String, String, String)>>>,
     pub segment_identities: Rc<RefCell<HashMap<(String, String), String>>>,
     pub top_process: Rc<RefCell<Option<TopProcessInfo>>>,
-    /// Moving-average smoothers, one per chart title (Processor / Memory / Storage).
     pub smoothers: Rc<RefCell<HashMap<String, Smoother>>>,
+    /// Which chart is expanded in drilldown view (None = three-pie view).
+    pub drilldown_target: Rc<RefCell<Option<String>>>,
 }
 
 pub fn run(app_state: Rc<RefCell<AppState>>) {
@@ -177,6 +178,16 @@ fn build_ui(app: &Application, state: Rc<RefCell<AppState>>) {
     charts_box.append(&storage);
     box_.append(&charts_box);
 
+    // Close/return button for drilldown view (hidden by default).
+    let close_drill_btn = gtk4::Button::with_label("Return to all charts");
+    close_drill_btn.set_halign(gtk4::Align::Start);
+    let close_state = state.clone();
+    close_drill_btn.connect_clicked(move |_| {
+        close_state.borrow_mut().drilldown_target.borrow_mut().take();
+    });
+    close_drill_btn.set_visible(false);
+    box_.append(&close_drill_btn);
+
     let warn_box = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Horizontal)
         .spacing(12)
@@ -200,6 +211,10 @@ fn build_ui(app: &Application, state: Rc<RefCell<AppState>>) {
     let proc_area = drawing_area_of(&processor);
     let mem_area = drawing_area_of(&memory);
     let stor_area = drawing_area_of(&storage);
+    let processor_col = processor.clone();
+    let memory_col = memory.clone();
+    let storage_col = storage.clone();
+    let close_btn = close_drill_btn.clone();
     let wp_r = warn_processor.clone();
     let wm_r = warn_memory.clone();
     let ws_r = warn_storage.clone();
@@ -213,7 +228,46 @@ fn build_ui(app: &Application, state: Rc<RefCell<AppState>>) {
             update_warn(&wm_r, &charts[1]);
             update_warn(&ws_r, &charts[2]);
         }
+        // Update drilldown visibility: show only the expanded chart, hide others.
+        let target = state.drilldown_target.borrow().clone();
         drop(state);
+        processor_col.set_visible(target.as_ref().map_or(true, |t| t == "Processor"));
+        memory_col.set_visible(target.as_ref().map_or(true, |t| t == "Memory"));
+        storage_col.set_visible(target.as_ref().map_or(true, |t| t == "Storage"));
+        close_btn.set_visible(target.is_some());
+        // When expanded, make the visible chart fill available space.
+        if let Some(ref t) = target {
+            // Reset all to normal size first.
+            proc_area.set_width_request(280);
+            proc_area.set_height_request(280);
+            mem_area.set_width_request(280);
+            mem_area.set_height_request(280);
+            stor_area.set_width_request(280);
+            stor_area.set_height_request(280);
+            // Expand the target chart.
+            match t.as_str() {
+                "Processor" => {
+                    proc_area.set_width_request(600);
+                    proc_area.set_height_request(600);
+                }
+                "Memory" => {
+                    mem_area.set_width_request(600);
+                    mem_area.set_height_request(600);
+                }
+                "Storage" => {
+                    stor_area.set_width_request(600);
+                    stor_area.set_height_request(600);
+                }
+                _ => {}
+            }
+        } else {
+            proc_area.set_width_request(280);
+            proc_area.set_height_request(280);
+            mem_area.set_width_request(280);
+            mem_area.set_height_request(280);
+            stor_area.set_width_request(280);
+            stor_area.set_height_request(280);
+        }
         proc_area.queue_draw();
         mem_area.queue_draw();
         stor_area.queue_draw();
@@ -252,38 +306,18 @@ fn make_chart_column(
         }
     });
 
-    // Right-click context menu: "Move to category" for the segment under the cursor.
-    let gesture_state = state.clone();
-    let gesture_title = title_s.clone();
-    let gesture_area = area.clone();
+    // Click (left or right) on the pie toggles drilldown view for this chart.
+    let click_state = state.clone();
+    let click_title = title_s.clone();
     let click = GestureClick::new();
-    click.set_button(3); // right mouse button
-    click.connect_pressed(move |_gesture, _n_press, x, y| {
-        let state = gesture_state.borrow();
-        let charts = state.charts.borrow();
-        let chart = charts.iter().find(|c| c.title == gesture_title);
-        let segment_name = chart.and_then(|c| {
-            let w = gesture_area.width() as f64;
-            let h = gesture_area.height() as f64;
-            segment_at_position(c, x, y, w, h)
-        });
-        drop(charts);
-        drop(state);
-
-        if let Some(seg_name) = segment_name {
-            let launch_identity = gesture_state
-                .borrow()
-                .segment_identities
-                .borrow()
-                .get(&(gesture_title.clone(), seg_name.clone()))
-                .cloned();
-
-            if let Some(li) = launch_identity {
-                *gesture_state.borrow().right_click_target.borrow_mut() =
-                    Some((gesture_title.clone(), seg_name.clone(), li));
-                show_category_menu(&gesture_area, &gesture_state);
-            }
-        }
+    click.connect_pressed(move |_gesture, _n_press, _x, _y| {
+        let mut state = click_state.borrow_mut();
+        let current = state.drilldown_target.borrow().clone();
+        *state.drilldown_target.borrow_mut() = if current.as_ref() == Some(&click_title) {
+            None
+        } else {
+            Some(click_title.clone())
+        };
     });
     area.add_controller(click);
 
@@ -692,131 +726,6 @@ fn draw_placeholder(cr: &cairo::Context, width: f64, height: f64, title: &str) {
 
 /// Determine which pie segment (if any) is under the given screen coordinates.
 /// Returns the segment name if a segment is under the position.
-fn segment_at_position(
-    chart: &PieChartData,
-    x: f64,
-    y: f64,
-    width: f64,
-    height: f64,
-) -> Option<String> {
-    let center_x = width / 2.0;
-    let center_y = height / 2.0 - 8.0;
-    let radius = width.min(height) * 0.32;
-
-    let dx = x - center_x;
-    let dy = y - center_y;
-    let dist = (dx * dx + dy * dy).sqrt();
-
-    if dist > radius || dist < 10.0 {
-        return None;
-    }
-
-    let total: f64 = chart.total;
-    if total <= 0.0 {
-        return None;
-    }
-
-    // Click angle in cairo terms: atan2(dy, dx) where dy increases downward
-    // 0 = right, PI/2 = down, PI = left, 3PI/2 = up
-    let mut angle = dy.atan2(dx);
-    if angle < 0.0 {
-        angle += 2.0 * std::f64::consts::PI;
-    }
-
-    // Segments start at -PI/2 (up, i.e., 3PI/2) and sweep clockwise
-    let mut start_angle = 3.0 * std::f64::consts::PI / 2.0;
-
-    for seg in chart.segments.iter() {
-        let value = match chart.title.as_str() {
-            "Memory" => seg.mem_percent,
-            "Storage" => seg.disk_activity_bps as f64,
-            _ => seg.cpu_percent,
-        };
-        let sweep = (value / total) * 2.0 * std::f64::consts::PI;
-        if sweep <= 0.0 {
-            continue;
-        }
-
-        let seg_end = start_angle + sweep;
-
-        let in_segment = if seg_end <= 2.0 * std::f64::consts::PI {
-            angle >= start_angle && angle <= seg_end
-        } else {
-            angle >= start_angle || angle <= seg_end - 2.0 * std::f64::consts::PI
-        };
-
-        if in_segment {
-            return Some(seg.name.clone());
-        }
-
-        start_angle = seg_end;
-    }
-
-    None
-}
-
-/// Show a context menu over the given widget, offering to move the right-clicked
-/// app to User, Background, or System. On selection, upserts the override into
-/// the DB and triggers a chart rebuild.
-fn show_category_menu(
-    parent: &gtk4::DrawingArea,
-    state: &Rc<RefCell<AppState>>,
-) {
-    let target = state.borrow().right_click_target.borrow().clone();
-    let (_chart_title, seg_name, launch_identity) = match target {
-        Some(t) => t,
-        None => return,
-    };
-
-    let popover = Popover::new();
-    popover.set_parent(parent);
-    popover.set_position(gtk4::PositionType::Bottom);
-
-    let box_ = gtk4::Box::builder()
-        .orientation(gtk4::Orientation::Vertical)
-        .spacing(4)
-        .margin_top(6)
-        .margin_bottom(6)
-        .margin_start(6)
-        .margin_end(6)
-        .build();
-
-    let header = gtk4::Label::builder()
-        .label(&format!("Move \"{}\" to category:", seg_name))
-        .halign(gtk4::Align::Center)
-        .margin_bottom(4)
-        .build();
-    header.set_markup(&format!("<b>{}</b>", header.text()));
-    box_.append(&header);
-
-    for (cat_label, cat) in [
-        ("User", ProcessCategory::User),
-        ("Background", ProcessCategory::Background),
-        ("System", ProcessCategory::System),
-    ] {
-        let state_btn = state.clone();
-        let li_btn = launch_identity.clone();
-        let os_btn = state.borrow().os.clone();
-        let btn = gtk4::Button::with_label(cat_label);
-        btn.connect_clicked(move |_| {
-            let mut state = state_btn.borrow_mut();
-            let _ = state.db.upsert_allocation(&crate::core::model::AppAllocation {
-                id: None,
-                launch_identity: li_btn.clone(),
-                category: cat,
-                os: os_btn.clone(),
-                normal_ram_mb: None,
-                override_source: crate::core::model::OverrideSource::User,
-            });
-            *state.right_click_target.borrow_mut() = None;
-            rebuild_charts(&mut *state);
-        });
-        box_.append(&btn);
-    }
-
-    popover.set_child(Some(&box_));
-    popover.popup();
-}
 
 /// Show a confirmation dialog to end the top resource-consuming process.
 /// On confirmation, sends SIGTERM to the process's pid.

@@ -19,6 +19,7 @@ pub struct Platform {
     pub segment_identities: Rc<RefCell<HashMap<(String, String), String>>>,
     pub top_process: Rc<RefCell<Option<crate::core::model::TopProcessInfo>>>,
     pub smoothers: Rc<RefCell<HashMap<String, crate::core::model::Smoother>>>,
+    pub drilldown_target: Rc<RefCell<Option<String>>>,
 }
 
 impl Platform {
@@ -42,6 +43,7 @@ impl Platform {
             segment_identities: Rc::new(RefCell::new(HashMap::new())),
             top_process: Rc::new(RefCell::new(None)),
             smoothers: Rc::new(RefCell::new(smoothers)),
+            drilldown_target: Rc::new(RefCell::new(None)),
         })
     }
 
@@ -62,6 +64,7 @@ impl Platform {
             segment_identities: self.segment_identities,
             top_process: self.top_process,
             smoothers: self.smoothers,
+            drilldown_target: self.drilldown_target,
         }));
         crate::platform::linux::ui::run(app_state);
     }
