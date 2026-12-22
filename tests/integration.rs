@@ -117,6 +117,9 @@ fn override_changes_category_in_pipeline() {
         os: "linux".to_string(),
         normal_ram_mb: None,
         override_source: OverrideSource::User,
+        display_name: None,
+        archived: false,
+        merged_into: None,
     }];
     let apps_with_override = group_into_apps(&[proc], &allocations, "linux");
     assert_eq!(apps_with_override[0].category, ProcessCategory::User);
@@ -239,6 +242,9 @@ fn db_override_persists_and_affects_categorization() {
             os: "linux".to_string(),
             normal_ram_mb: Some(100),
             override_source: OverrideSource::User,
+            display_name: None,
+            archived: false,
+            merged_into: None,
         })
         .expect("upsert");
         let loaded = db.load_allocations("linux").expect("load");
@@ -255,6 +261,9 @@ fn db_override_persists_and_affects_categorization() {
         os: "linux".to_string(),
         normal_ram_mb: Some(100),
         override_source: OverrideSource::User,
+        display_name: None,
+        archived: false,
+        merged_into: None,
     }];
     // Without override → System (/usr/bin/)
     assert_eq!(
@@ -331,6 +340,9 @@ fn us009_move_app_to_category_flow() {
         os: "linux".to_string(),
         normal_ram_mb: None,
         override_source: OverrideSource::User,
+        display_name: None,
+        archived: false,
+        merged_into: None,
     })
     .expect("upsert override");
 
@@ -397,6 +409,9 @@ fn us009_move_app_to_category_can_change_to_any_category() {
         os: "linux".to_string(),
         normal_ram_mb: None,
         override_source: OverrideSource::User,
+        display_name: None,
+        archived: false,
+        merged_into: None,
     })
     .expect("upsert background");
     assert_eq!(
@@ -412,6 +427,9 @@ fn us009_move_app_to_category_can_change_to_any_category() {
         os: "linux".to_string(),
         normal_ram_mb: None,
         override_source: OverrideSource::User,
+        display_name: None,
+        archived: false,
+        merged_into: None,
     })
     .expect("upsert system");
     assert_eq!(

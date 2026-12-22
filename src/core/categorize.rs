@@ -179,6 +179,9 @@ mod tests {
             os: "linux".to_string(),
             normal_ram_mb: Some(100),
             override_source: OverrideSource::User,
+            display_name: None,
+            archived: false,
+            merged_into: None,
         }];
         assert_eq!(
             categorize(&proc, &allocations, "linux"),
@@ -196,6 +199,9 @@ mod tests {
             os: "windows".to_string(),
             normal_ram_mb: None,
             override_source: OverrideSource::User,
+            display_name: None,
+            archived: false,
+            merged_into: None,
         }];
         // os mismatch → falls back to Background (/opt/)
         assert_eq!(
@@ -272,6 +278,9 @@ mod tests {
             os: "linux".to_string(),
             normal_ram_mb: None,
             override_source: OverrideSource::System,
+            display_name: None,
+            archived: false,
+            merged_into: None,
         }];
         let apps = group_into_apps(&[proc], &allocations, "linux");
         assert_eq!(apps[0].category, ProcessCategory::System);

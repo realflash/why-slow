@@ -48,6 +48,12 @@ pub struct AppAllocation {
     pub os: String,
     pub normal_ram_mb: Option<u64>,
     pub override_source: OverrideSource,
+    /// User-editable display name (defaults to launch_identity if not set).
+    pub display_name: Option<String>,
+    /// Whether this app has been archived (merged into another app).
+    pub archived: bool,
+    /// The launch_identity of the app this was merged into (if archived).
+    pub merged_into: Option<String>,
 }
 
 /// Aggregated data for one segment of a pie chart.

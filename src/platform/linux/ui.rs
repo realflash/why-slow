@@ -954,6 +954,9 @@ fn show_allocation_manager(state: &Rc<RefCell<AppState>>) {
                     os: os.clone(),
                     normal_ram_mb: None,
                     override_source: crate::core::model::OverrideSource::User,
+                    display_name: None,
+                    archived: false,
+                    merged_into: None,
                 });
                 rebuild_charts(&mut *st);
             });

@@ -16,6 +16,9 @@ impl DefinitionsDb {
                 os TEXT NOT NULL,
                 normal_ram_mb INTEGER,
                 override_source TEXT NOT NULL DEFAULT 'system',
+                display_name TEXT,
+                archived INTEGER NOT NULL DEFAULT 0,
+                merged_into TEXT,
                 UNIQUE(launch_identity, os)
             );
             CREATE TABLE IF NOT EXISTS settings (
@@ -23,13 +26,20 @@ impl DefinitionsDb {
                 value TEXT NOT NULL
             );",
         )?;
+        // Migration: add new columns to existing databases.
+        let _ = conn.execute_batch(
+            "ALTER TABLE app_allocations ADD COLUMN display_name TEXT;
+             ALTER TABLE app_allocations ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;
+             ALTER TABLE app_allocations ADD COLUMN merged_into TEXT;",
+        );
         Ok(Self { conn })
     }
 
     pub fn load_allocations(&self, os: &str) -> Result<Vec<AppAllocation>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, launch_identity, category, os, normal_ram_mb, override_source
-             FROM app_allocations WHERE os = ?1",
+            "SELECT id, launch_identity, category, os, normal_ram_mb, override_source,
+                    display_name, archived, merged_into
+             FROM app_allocations WHERE os = ?1 AND archived = 0",
         )?;
         let rows = stmt.query_map([os], |row| {
             Ok(AppAllocation {
@@ -39,6 +49,9 @@ impl DefinitionsDb {
                 os: row.get(3)?,
                 normal_ram_mb: row.get(4)?,
                 override_source: parse_override_source(&row.get::<_, String>(5)?)?,
+                display_name: row.get(6)?,
+                archived: row.get::<_, i32>(7)? != 0,
+                merged_into: row.get(8)?,
             })
         })?;
         let mut out = Vec::new();
@@ -50,18 +63,25 @@ impl DefinitionsDb {
 
     pub fn upsert_allocation(&mut self, alloc: &AppAllocation) -> Result<()> {
         self.conn.execute(
-            "INSERT INTO app_allocations (launch_identity, category, os, normal_ram_mb, override_source)
-             VALUES (?1, ?2, ?3, ?4, ?5)
+            "INSERT INTO app_allocations (launch_identity, category, os, normal_ram_mb, override_source,
+                    display_name, archived, merged_into)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
              ON CONFLICT(launch_identity, os) DO UPDATE SET
-               category=excluded.category,
-               normal_ram_mb=excluded.normal_ram_mb,
-               override_source=excluded.override_source",
+                category=excluded.category,
+                normal_ram_mb=excluded.normal_ram_mb,
+                override_source=excluded.override_source,
+                display_name=excluded.display_name,
+                archived=excluded.archived,
+                merged_into=excluded.merged_into",
             rusqlite::params![
                 alloc.launch_identity,
                 alloc.category.to_string(),
                 alloc.os,
                 alloc.normal_ram_mb,
                 alloc.override_source.to_string(),
+                alloc.display_name,
+                alloc.archived as i32,
+                alloc.merged_into,
             ],
         )?;
         Ok(())
@@ -71,6 +91,21 @@ impl DefinitionsDb {
         self.conn.execute(
             "DELETE FROM app_allocations WHERE launch_identity = ?1 AND os = ?2",
             rusqlite::params![launch_identity, os],
+        )?;
+        Ok(())
+    }
+
+    /// Archive an allocation (mark as archived + record merge target) for undo support.
+    pub fn archive_allocation(
+        &mut self,
+        launch_identity: &str,
+        os: &str,
+        merged_into: &str,
+    ) -> Result<()> {
+        self.conn.execute(
+            "UPDATE app_allocations SET archived = 1, merged_into = ?1
+             WHERE launch_identity = ?2 AND os = ?3",
+            rusqlite::params![merged_into, launch_identity, os],
         )?;
         Ok(())
     }
@@ -185,6 +220,9 @@ mod tests {
             os: "linux".to_string(),
             normal_ram_mb: Some(500),
             override_source: OverrideSource::User,
+            display_name: None,
+            archived: false,
+            merged_into: None,
         }
     }
 
@@ -229,6 +267,9 @@ mod tests {
             os: "linux".to_string(),
             normal_ram_mb: None,
             override_source: OverrideSource::System,
+            display_name: None,
+            archived: false,
+            merged_into: None,
         })
         .expect("upsert linux");
         db.upsert_allocation(&AppAllocation {
@@ -238,6 +279,9 @@ mod tests {
             os: "windows".to_string(),
             normal_ram_mb: None,
             override_source: OverrideSource::System,
+            display_name: None,
+            archived: false,
+            merged_into: None,
         })
         .expect("upsert windows");
         let linux_allocs = db.load_allocations("linux").expect("load linux");
@@ -261,6 +305,9 @@ mod tests {
             os: "linux".to_string(),
             normal_ram_mb: None,
             override_source: OverrideSource::System,
+            display_name: None,
+            archived: false,
+            merged_into: None,
         })
         .expect("upsert 1");
         db.upsert_allocation(&AppAllocation {
@@ -270,6 +317,9 @@ mod tests {
             os: "linux".to_string(),
             normal_ram_mb: Some(999),
             override_source: OverrideSource::User,
+            display_name: None,
+            archived: false,
+            merged_into: None,
         })
         .expect("upsert 2");
         let loaded = db.load_allocations("linux").expect("load");
@@ -363,6 +413,9 @@ mod tests {
             os: "windows".to_string(),
             normal_ram_mb: None,
             override_source: OverrideSource::System,
+            display_name: None,
+            archived: false,
+            merged_into: None,
         })
         .expect("upsert windows");
         assert_eq!(db.load_allocations("windows").expect("load").len(), 1);
