@@ -8,9 +8,7 @@ use why_slow::core::categorize::{categorize, group_into_apps};
 use why_slow::core::db::DefinitionsDb;
 use why_slow::core::evaluate::{evaluate, is_busy};
 use why_slow::core::model::*;
-use why_slow::platform::linux::ui::{
-    build_disk_segments, build_mem_segments, build_segments,
-};
+use why_slow::platform::linux::ui::{build_disk_segments, build_mem_segments, build_segments};
 
 fn make_proc(
     pid: i32,
@@ -69,16 +67,7 @@ fn full_pipeline_system_and_background_grouped() {
     let procs = vec![
         make_proc(1, "/usr/bin/sshd", "sshd", false, 5.0, 1000, 0, 0),
         make_proc(2, "/usr/bin/cron", "cron", false, 2.0, 500, 0, 0),
-        make_proc(
-            3,
-            "/opt/custom/daemon",
-            "daemon",
-            false,
-            1.0,
-            300,
-            0,
-            0,
-        ),
+        make_proc(3, "/opt/custom/daemon", "daemon", false, 1.0, 300, 0, 0),
     ];
     let apps = group_into_apps(&procs, &[], "linux");
 
@@ -136,7 +125,10 @@ fn memory_segments_sum_to_hundred_percent() {
     // Total = 60% (user values are already percentages, not raw KB)
     let segs = build_mem_segments(&user, 100_000.0, 100_000.0, 2000000);
     let total: f64 = segs.iter().map(|s| s.mem_percent).sum();
-    assert!((total - 60.0).abs() < 0.01, "segments should sum to 60% given inputs");
+    assert!(
+        (total - 60.0).abs() < 0.01,
+        "segments should sum to 60% given inputs"
+    );
 }
 
 #[test]
@@ -227,10 +219,7 @@ fn evaluate_leaves_low_usage_normal() {
 
 #[test]
 fn db_override_persists_and_affects_categorization() {
-    let path = std::env::temp_dir().join(format!(
-        "why_slow_integration_{}.db",
-        std::process::id()
-    ));
+    let path = std::env::temp_dir().join(format!("why_slow_integration_{}.db", std::process::id()));
     let _ = std::fs::remove_file(&path);
 
     {
@@ -266,10 +255,7 @@ fn db_override_persists_and_affects_categorization() {
         merged_into: None,
     }];
     // Without override → System (/usr/bin/)
-    assert_eq!(
-        categorize(&proc, &[], "linux"),
-        ProcessCategory::System
-    );
+    assert_eq!(categorize(&proc, &[], "linux"), ProcessCategory::System);
     // With override → Background
     assert_eq!(
         categorize(&proc, &allocations, "linux"),
@@ -309,27 +295,12 @@ fn is_busy_and_alert_state_agree() {
 
 #[test]
 fn us009_move_app_to_category_flow() {
-    let path = std::env::temp_dir().join(format!(
-        "why_slow_us009_{}.db",
-        std::process::id()
-    ));
+    let path = std::env::temp_dir().join(format!("why_slow_us009_{}.db", std::process::id()));
     let _ = std::fs::remove_file(&path);
 
     // 1. Categorize without override: /usr/bin/sshd → System
-    let sshd = make_proc(
-        1,
-        "/usr/bin/sshd",
-        "sshd",
-        false,
-        5.0,
-        1000,
-        0,
-        0,
-    );
-    assert_eq!(
-        categorize(&sshd, &[], "linux"),
-        ProcessCategory::System
-    );
+    let sshd = make_proc(1, "/usr/bin/sshd", "sshd", false, 5.0, 1000, 0, 0);
+    assert_eq!(categorize(&sshd, &[], "linux"), ProcessCategory::System);
 
     // 2. "Move to category" → User override (simulates US-009 context menu selection)
     let mut db = DefinitionsDb::open(&path).expect("open db");
@@ -353,7 +324,11 @@ fn us009_move_app_to_category_flow() {
     );
 
     // 4. group_into_apps reflects the new category
-    let apps = group_into_apps(&[sshd.clone()], &db.load_allocations("linux").expect("load"), "linux");
+    let apps = group_into_apps(
+        &[sshd.clone()],
+        &db.load_allocations("linux").expect("load"),
+        "linux",
+    );
     assert_eq!(apps.len(), 1);
     assert_eq!(apps[0].category, ProcessCategory::User);
 
@@ -367,37 +342,19 @@ fn us009_move_app_to_category_flow() {
     assert_eq!(loaded[0].launch_identity, "sshd");
 
     // 6. Categorize with reloaded allocations still returns User
-    assert_eq!(
-        categorize(&sshd, &loaded, "linux"),
-        ProcessCategory::User
-    );
+    assert_eq!(categorize(&sshd, &loaded, "linux"), ProcessCategory::User);
 
     let _ = std::fs::remove_file(&path);
 }
 
 #[test]
 fn us009_move_app_to_category_can_change_to_any_category() {
-    let path = std::env::temp_dir().join(format!(
-        "why_slow_us009b_{}.db",
-        std::process::id()
-    ));
+    let path = std::env::temp_dir().join(format!("why_slow_us009b_{}.db", std::process::id()));
     let _ = std::fs::remove_file(&path);
 
-    let firefox = make_proc(
-        1,
-        "/usr/bin/firefox",
-        "firefox",
-        true,
-        10.0,
-        500,
-        0,
-        0,
-    );
+    let firefox = make_proc(1, "/usr/bin/firefox", "firefox", true, 10.0, 500, 0, 0);
     // Default: GUI window → User
-    assert_eq!(
-        categorize(&firefox, &[], "linux"),
-        ProcessCategory::User
-    );
+    assert_eq!(categorize(&firefox, &[], "linux"), ProcessCategory::User);
 
     let mut db = DefinitionsDb::open(&path).expect("open db");
 
@@ -415,7 +372,11 @@ fn us009_move_app_to_category_can_change_to_any_category() {
     })
     .expect("upsert background");
     assert_eq!(
-        categorize(&firefox, &db.load_allocations("linux").expect("load"), "linux"),
+        categorize(
+            &firefox,
+            &db.load_allocations("linux").expect("load"),
+            "linux"
+        ),
         ProcessCategory::Background
     );
 
@@ -433,7 +394,11 @@ fn us009_move_app_to_category_can_change_to_any_category() {
     })
     .expect("upsert system");
     assert_eq!(
-        categorize(&firefox, &db.load_allocations("linux").expect("load"), "linux"),
+        categorize(
+            &firefox,
+            &db.load_allocations("linux").expect("load"),
+            "linux"
+        ),
         ProcessCategory::System
     );
 

@@ -110,10 +110,7 @@ pub fn describe_top_process(name: &str, _binary_path: &str) -> (String, String) 
             "A terminal or shell. Closing it may stop any running commands inside.",
             "caution",
         )
-    } else if lower.contains("systemd")
-        || lower.contains("kernel")
-        || lower.contains("kthreadd")
-    {
+    } else if lower.contains("systemd") || lower.contains("kernel") || lower.contains("kthreadd") {
         (
             "A core system process. Do not stop it; your system may become unstable.",
             "unsafe",
@@ -174,7 +171,11 @@ impl Smoother {
 
     /// Number of samples collected so far.
     pub fn len(&self) -> usize {
-        if self.full { self.window } else { self.next }
+        if self.full {
+            self.window
+        } else {
+            self.next
+        }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -227,9 +228,7 @@ pub fn clamp_settings(settings: &Settings) -> Settings {
     Settings {
         cpu_threshold_percent: settings.cpu_threshold_percent.clamp(0.0, 100.0),
         mem_threshold_percent: settings.mem_threshold_percent.clamp(0.0, 100.0),
-        disk_activity_threshold_bps: settings
-            .disk_activity_threshold_bps
-            .clamp(0, u64::MAX),
+        disk_activity_threshold_bps: settings.disk_activity_threshold_bps.clamp(0, u64::MAX),
         window_width: settings.window_width.clamp(100, 4096),
         window_height: settings.window_height.clamp(100, 4096),
     }

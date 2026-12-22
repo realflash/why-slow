@@ -1,8 +1,13 @@
 use crate::core::db::DefinitionsDb;
-use crate::core::model::{Smoother, TopProcessInfo, warning_message, AlertState, PieChartData, ProcessCategory, Settings};
+use crate::core::model::{
+    warning_message, AlertState, PieChartData, ProcessCategory, Settings, Smoother, TopProcessInfo,
+};
 use crate::platform::linux::proc::ProcessScanner;
-use gtk4::{prelude::*, Application, ApplicationWindow, DrawingArea, GestureClick, MessageDialog, MessageType, ButtonsType, ResponseType};
 use gdk4 as gdk;
+use gtk4::{
+    prelude::*, Application, ApplicationWindow, ButtonsType, DrawingArea, GestureClick,
+    MessageDialog, MessageType, ResponseType,
+};
 use libc;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -65,9 +70,7 @@ fn build_ui(app: &Application, state: Rc<RefCell<AppState>>) {
         .margin_end(12)
         .build();
 
-    let header = gtk4::Label::builder()
-        .halign(gtk4::Align::Start)
-        .build();
+    let header = gtk4::Label::builder().halign(gtk4::Align::Start).build();
     header.set_markup("<span size=\"x-large\" weight=\"bold\">Why Slow</span>");
     box_.append(&header);
 
@@ -159,7 +162,8 @@ fn build_ui(app: &Application, state: Rc<RefCell<AppState>>) {
         let tp = state.top_process.borrow().clone();
         drop(state);
         if let Some(info) = tp {
-            let (desc, safety) = crate::core::model::describe_top_process(&info.name, &info.binary_path);
+            let (desc, safety) =
+                crate::core::model::describe_top_process(&info.name, &info.binary_path);
             let color = match safety.as_str() {
                 "unsafe" => "red",
                 "caution" => "orange",
@@ -195,11 +199,23 @@ fn build_ui(app: &Application, state: Rc<RefCell<AppState>>) {
         .build();
 
     let state_p = state.clone();
-    let processor = make_chart_column("Processor", "Does the work your applications request. Apps share processors.", state_p);
+    let processor = make_chart_column(
+        "Processor",
+        "Does the work your applications request. Apps share processors.",
+        state_p,
+    );
     let state_m = state.clone();
-    let memory = make_chart_column("Memory", "Working memory in use. Apps share memory.", state_m);
+    let memory = make_chart_column(
+        "Memory",
+        "Working memory in use. Apps share memory.",
+        state_m,
+    );
     let state_s = state.clone();
-    let storage = make_chart_column("Storage", "How busy your storage devices are saving and loading data. Apps share storage device(s).", state_s);
+    let storage = make_chart_column(
+        "Storage",
+        "How busy your storage devices are saving and loading data. Apps share storage device(s).",
+        state_s,
+    );
 
     charts_box.append(&processor);
     charts_box.append(&memory);
@@ -211,7 +227,11 @@ fn build_ui(app: &Application, state: Rc<RefCell<AppState>>) {
     close_drill_btn.set_halign(gtk4::Align::Start);
     let close_state = state.clone();
     close_drill_btn.connect_clicked(move |_| {
-        close_state.borrow_mut().drilldown_target.borrow_mut().take();
+        close_state
+            .borrow_mut()
+            .drilldown_target
+            .borrow_mut()
+            .take();
     });
     close_drill_btn.set_visible(false);
     box_.append(&close_drill_btn);
@@ -324,14 +344,15 @@ fn build_ui(app: &Application, state: Rc<RefCell<AppState>>) {
 }
 
 fn drawing_area_of(column: &gtk4::Box) -> DrawingArea {
-    column.last_child().unwrap().clone().downcast::<DrawingArea>().unwrap()
+    column
+        .last_child()
+        .unwrap()
+        .clone()
+        .downcast::<DrawingArea>()
+        .unwrap()
 }
 
-fn make_chart_column(
-    title: &str,
-    description: &str,
-    state: Rc<RefCell<AppState>>,
-) -> gtk4::Box {
+fn make_chart_column(title: &str, description: &str, state: Rc<RefCell<AppState>>) -> gtk4::Box {
     let area = DrawingArea::builder()
         .width_request(280)
         .height_request(280)
@@ -374,7 +395,10 @@ fn make_chart_column(
         .halign(gtk4::Align::Center)
         .margin_bottom(4)
         .build();
-    title_label.set_markup(&format!("<span size=\"large\" weight=\"bold\">{}</span>", title));
+    title_label.set_markup(&format!(
+        "<span size=\"large\" weight=\"bold\">{}</span>",
+        title
+    ));
 
     let desc_label = gtk4::Label::builder()
         .label(desc_s)
@@ -416,7 +440,10 @@ fn make_warn_label(title: &str, state: Rc<RefCell<AppState>>) -> gtk4::Label {
         drop(state);
         if busy {
             if let Some(msg) = warning_message(&title_s) {
-                label_clone.set_markup(&format!("<span color=\"red\" weight=\"bold\">{}</span>", msg));
+                label_clone.set_markup(&format!(
+                    "<span color=\"red\" weight=\"bold\">{}</span>",
+                    msg
+                ));
             }
         } else {
             label_clone.set_label("");
@@ -429,7 +456,10 @@ fn make_warn_label(title: &str, state: Rc<RefCell<AppState>>) -> gtk4::Label {
 fn update_warn(label: &gtk4::Label, chart: &PieChartData) {
     if chart.alert_state.is_busy() {
         if let Some(msg) = warning_message(&chart.title) {
-            label.set_markup(&format!("<span color=\"red\" weight=\"bold\">{}</span>", msg));
+            label.set_markup(&format!(
+                "<span color=\"red\" weight=\"bold\">{}</span>",
+                msg
+            ));
         }
     } else {
         label.set_label("");
@@ -465,7 +495,11 @@ fn rebuild_charts(state: &mut AppState) {
     let total_used_mem_kb: u64 = processes.iter().map(|p| p.rss_kb).sum();
     let (mem_total_kb, mem_available_kb) = crate::platform::linux::proc::read_system_memory_kb();
     // Fall back to observed usage if /proc/meminfo is unavailable.
-    let mem_denom_kb = if mem_total_kb > 0 { mem_total_kb } else { total_used_mem_kb };
+    let mem_denom_kb = if mem_total_kb > 0 {
+        mem_total_kb
+    } else {
+        total_used_mem_kb
+    };
 
     for proc in &processes {
         let cat = categorize(proc, &allocations, &state.os);
@@ -483,7 +517,12 @@ fn rebuild_charts(state: &mut AppState) {
                 bg_disk += disk;
             }
             crate::core::model::ProcessCategory::User => {
-                let entry = user_apps.entry(proc.launch_identity.clone()).or_insert((app_name.clone(), 0.0, 0, 0));
+                let entry = user_apps.entry(proc.launch_identity.clone()).or_insert((
+                    app_name.clone(),
+                    0.0,
+                    0,
+                    0,
+                ));
                 entry.1 += proc.cpu_percent;
                 entry.2 += proc.rss_kb;
                 entry.3 += disk;
@@ -528,18 +567,26 @@ fn rebuild_charts(state: &mut AppState) {
         segment_identities.insert(("Storage".to_string(), name.clone()), li.clone());
     }
 
-    let user_proc: Vec<(String, f64)> =
-        user_apps.iter().map(|(_, n, c, _, _)| (n.clone(), *c)).collect();
+    let user_proc: Vec<(String, f64)> = user_apps
+        .iter()
+        .map(|(_, n, c, _, _)| (n.clone(), *c))
+        .collect();
     // Memory is expressed as a percentage of total system RAM.
     let user_mem: Vec<(String, f64, u64)> = user_apps
         .iter()
         .map(|(_, n, _, m, _)| {
-            let pct = if mem_denom_kb > 0 { (*m as f64 / mem_denom_kb as f64) * 100.0 } else { 0.0 };
+            let pct = if mem_denom_kb > 0 {
+                (*m as f64 / mem_denom_kb as f64) * 100.0
+            } else {
+                0.0
+            };
             (n.clone(), pct, *m)
         })
         .collect();
-    let user_disk: Vec<(String, u64)> =
-        user_apps.iter().map(|(_, n, _, _, d)| (n.clone(), *d)).collect();
+    let user_disk: Vec<(String, u64)> = user_apps
+        .iter()
+        .map(|(_, n, _, _, d)| (n.clone(), *d))
+        .collect();
 
     let total_cpu: f64 = processes.iter().map(|p| p.cpu_percent).sum();
 
@@ -575,7 +622,12 @@ fn rebuild_charts(state: &mut AppState) {
     charts.push(PieChartData {
         title: "Storage".into(),
         description: "Storage means how much disk space is being used".into(),
-        segments: build_disk_segments(&user_disk, sys_disk as f64, bg_disk as f64, total_disk_bps as f64),
+        segments: build_disk_segments(
+            &user_disk,
+            sys_disk as f64,
+            bg_disk as f64,
+            total_disk_bps as f64,
+        ),
         total: total_disk_bps as f64,
         used_percent: total_disk_bps as f64,
         smoothed_percent: None,
@@ -611,58 +663,137 @@ fn app_label(binary_path: &str) -> String {
         .unwrap_or_else(|| binary_path.to_string())
 }
 
-pub fn build_segments(user: &[(String, f64)], sys: f64, bg: f64, _total: f64) -> Vec<crate::core::model::Segment> {
+pub fn build_segments(
+    user: &[(String, f64)],
+    sys: f64,
+    bg: f64,
+    _total: f64,
+) -> Vec<crate::core::model::Segment> {
     let mut out = Vec::new();
     if sys > 0.0 {
-        out.push(make_seg("System", crate::core::model::ProcessCategory::System, sys, 0.0, 0));
+        out.push(make_seg(
+            "System",
+            crate::core::model::ProcessCategory::System,
+            sys,
+            0.0,
+            0,
+        ));
     }
     if bg > 0.0 {
-        out.push(make_seg("Background processes", crate::core::model::ProcessCategory::Background, bg, 0.0, 0));
+        out.push(make_seg(
+            "Background processes",
+            crate::core::model::ProcessCategory::Background,
+            bg,
+            0.0,
+            0,
+        ));
     }
     for (name, cpu) in user {
-        out.push(make_seg(name, crate::core::model::ProcessCategory::User, *cpu, 0.0, 0));
+        out.push(make_seg(
+            name,
+            crate::core::model::ProcessCategory::User,
+            *cpu,
+            0.0,
+            0,
+        ));
     }
     out
 }
 
-pub fn build_mem_segments(user: &[(String, f64, u64)], sys: f64, bg: f64, total_kb: u64) -> Vec<crate::core::model::Segment> {
+pub fn build_mem_segments(
+    user: &[(String, f64, u64)],
+    sys: f64,
+    bg: f64,
+    total_kb: u64,
+) -> Vec<crate::core::model::Segment> {
     let mut out = Vec::new();
     if total_kb > 0 {
         if sys > 0.0 {
             let pct = (sys / total_kb as f64) * 100.0;
-            out.push(make_seg("System", crate::core::model::ProcessCategory::System, 0.0, pct, 0));
+            out.push(make_seg(
+                "System",
+                crate::core::model::ProcessCategory::System,
+                0.0,
+                pct,
+                0,
+            ));
         }
         if bg > 0.0 {
             let pct = (bg / total_kb as f64) * 100.0;
-            out.push(make_seg("Background processes", crate::core::model::ProcessCategory::Background, 0.0, pct, 0));
+            out.push(make_seg(
+                "Background processes",
+                crate::core::model::ProcessCategory::Background,
+                0.0,
+                pct,
+                0,
+            ));
         }
     }
     for (name, pct, _) in user {
-        out.push(make_seg(name, crate::core::model::ProcessCategory::User, 0.0, *pct, 0));
+        out.push(make_seg(
+            name,
+            crate::core::model::ProcessCategory::User,
+            0.0,
+            *pct,
+            0,
+        ));
     }
     out
 }
 
-pub fn build_disk_segments(user: &[(String, u64)], sys: f64, bg: f64, total: f64) -> Vec<crate::core::model::Segment> {
+pub fn build_disk_segments(
+    user: &[(String, u64)],
+    sys: f64,
+    bg: f64,
+    total: f64,
+) -> Vec<crate::core::model::Segment> {
     let mut out = Vec::new();
     if total > 0.0 {
         if sys > 0.0 {
             let pct = (sys / total) * 100.0;
-            out.push(make_seg("System", crate::core::model::ProcessCategory::System, 0.0, 0.0, pct as u64));
+            out.push(make_seg(
+                "System",
+                crate::core::model::ProcessCategory::System,
+                0.0,
+                0.0,
+                pct as u64,
+            ));
         }
         if bg > 0.0 {
             let pct = (bg / total) * 100.0;
-            out.push(make_seg("Background processes", crate::core::model::ProcessCategory::Background, 0.0, 0.0, pct as u64));
+            out.push(make_seg(
+                "Background processes",
+                crate::core::model::ProcessCategory::Background,
+                0.0,
+                0.0,
+                pct as u64,
+            ));
         }
     }
     for (name, bps) in user {
-        let pct = if total > 0.0 { (*bps as f64 / total) * 100.0 } else { 0.0 };
-        out.push(make_seg(name, crate::core::model::ProcessCategory::User, 0.0, 0.0, pct as u64));
+        let pct = if total > 0.0 {
+            (*bps as f64 / total) * 100.0
+        } else {
+            0.0
+        };
+        out.push(make_seg(
+            name,
+            crate::core::model::ProcessCategory::User,
+            0.0,
+            0.0,
+            pct as u64,
+        ));
     }
     out
 }
 
-fn make_seg(name: &str, cat: crate::core::model::ProcessCategory, cpu: f64, mem: f64, disk: u64) -> crate::core::model::Segment {
+fn make_seg(
+    name: &str,
+    cat: crate::core::model::ProcessCategory,
+    cpu: f64,
+    mem: f64,
+    disk: u64,
+) -> crate::core::model::Segment {
     crate::core::model::Segment {
         name: name.to_string(),
         category: cat,
@@ -698,7 +829,9 @@ fn draw_pie_chart(cr: &cairo::Context, width: f64, height: f64, chart: &PieChart
     // When chart is alerted, color the largest segment red (the problem segment).
     let alerted = chart.alert_state.is_busy();
     let max_idx = if alerted {
-        chart.segments.iter()
+        chart
+            .segments
+            .iter()
             .enumerate()
             .map(|(i, s)| {
                 let v = match chart.title.as_str() {
@@ -791,7 +924,13 @@ fn short_name(name: &str) -> String {
 
 fn draw_placeholder(cr: &cairo::Context, width: f64, height: f64, title: &str) {
     cr.set_source_rgb(0.82, 0.82, 0.82);
-    let _ = cr.arc(width / 2.0, height / 2.0 - 8.0, width.min(height) * 0.28, 0.0, 2.0 * std::f64::consts::PI);
+    let _ = cr.arc(
+        width / 2.0,
+        height / 2.0 - 8.0,
+        width.min(height) * 0.28,
+        0.0,
+        2.0 * std::f64::consts::PI,
+    );
     let _ = cr.fill();
     cr.set_source_rgb(0.45, 0.45, 0.45);
     cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Normal);
@@ -819,7 +958,10 @@ fn show_end_process_confirmation(state: &Rc<RefCell<AppState>>) {
         .destroy_with_parent(true)
         .message_type(MessageType::Question)
         .buttons(ButtonsType::Cancel)
-        .text(&format!("End process \"{}\" (PID {})?", info.name, info.pid))
+        .text(&format!(
+            "End process \"{}\" (PID {})?",
+            info.name, info.pid
+        ))
         .secondary_text(&format!(
             "This will send a termination signal to \"{}\" (PID {}). Any unsaved work may be lost.",
             info.name, info.pid
@@ -931,7 +1073,9 @@ fn show_allocation_manager(state: &Rc<RefCell<AppState>>) {
         let ram_label = gtk4::Label::builder()
             .label(&format!(
                 "Normal RAM: {}",
-                alloc.normal_ram_mb.map_or_else(|| "not set".to_string(), |m| format!("{} MB", m))
+                alloc
+                    .normal_ram_mb
+                    .map_or_else(|| "not set".to_string(), |m| format!("{} MB", m))
             ))
             .halign(gtk4::Align::Start)
             .build();
@@ -1022,7 +1166,10 @@ fn show_settings_dialog(state: &Rc<RefCell<AppState>>) {
             .orientation(gtk4::Orientation::Horizontal)
             .spacing(8)
             .build();
-        let lbl = gtk4::Label::builder().label(label).halign(gtk4::Align::Start).build();
+        let lbl = gtk4::Label::builder()
+            .label(label)
+            .halign(gtk4::Align::Start)
+            .build();
         lbl.set_width_chars(22);
         let entry = gtk4::Entry::builder().text(value).build();
         entry.set_width_chars(10);
@@ -1032,8 +1179,14 @@ fn show_settings_dialog(state: &Rc<RefCell<AppState>>) {
         entry
     };
 
-    let cpu_entry = add_row("CPU threshold (%):", &current.cpu_threshold_percent.to_string());
-    let mem_entry = add_row("Memory threshold (%):", &current.mem_threshold_percent.to_string());
+    let cpu_entry = add_row(
+        "CPU threshold (%):",
+        &current.cpu_threshold_percent.to_string(),
+    );
+    let mem_entry = add_row(
+        "Memory threshold (%):",
+        &current.mem_threshold_percent.to_string(),
+    );
 
     let btn_box = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Horizontal)
@@ -1055,8 +1208,16 @@ fn show_settings_dialog(state: &Rc<RefCell<AppState>>) {
     let save_btn = gtk4::Button::with_label("Save");
     save_btn.add_css_class("suggested-action");
     save_btn.connect_clicked(move |_| {
-        let cpu = cpu_entry.text().as_str().parse::<f64>().unwrap_or(current.cpu_threshold_percent);
-        let mem = mem_entry.text().as_str().parse::<f64>().unwrap_or(current.mem_threshold_percent);
+        let cpu = cpu_entry
+            .text()
+            .as_str()
+            .parse::<f64>()
+            .unwrap_or(current.cpu_threshold_percent);
+        let mem = mem_entry
+            .text()
+            .as_str()
+            .parse::<f64>()
+            .unwrap_or(current.mem_threshold_percent);
 
         let new_settings = crate::core::model::clamp_settings(&Settings {
             cpu_threshold_percent: cpu,
@@ -1169,11 +1330,20 @@ mod tests {
         // System: 500/2000 * 100 = 25%
         // Background: 500/2000 * 100 = 25%
         // User: 50% (passed in directly)
-        let system = segs.iter().find(|s| s.category == ProcessCategory::System).unwrap();
+        let system = segs
+            .iter()
+            .find(|s| s.category == ProcessCategory::System)
+            .unwrap();
         assert!((system.mem_percent - 25.0).abs() < 0.01);
-        let bg = segs.iter().find(|s| s.category == ProcessCategory::Background).unwrap();
+        let bg = segs
+            .iter()
+            .find(|s| s.category == ProcessCategory::Background)
+            .unwrap();
         assert!((bg.mem_percent - 25.0).abs() < 0.01);
-        let ff = segs.iter().find(|s| s.category == ProcessCategory::User).unwrap();
+        let ff = segs
+            .iter()
+            .find(|s| s.category == ProcessCategory::User)
+            .unwrap();
         assert!((ff.mem_percent - 50.0).abs() < 0.01);
     }
 
@@ -1193,11 +1363,20 @@ mod tests {
         // System: 1000/5000 * 100 = 20%
         // Background: 1000/5000 * 100 = 20%
         // User: 3000/5000 * 100 = 60%
-        let system = segs.iter().find(|s| s.category == ProcessCategory::System).unwrap();
+        let system = segs
+            .iter()
+            .find(|s| s.category == ProcessCategory::System)
+            .unwrap();
         assert!((system.disk_activity_bps as f64 - 20.0).abs() < 0.01);
-        let bg = segs.iter().find(|s| s.category == ProcessCategory::Background).unwrap();
+        let bg = segs
+            .iter()
+            .find(|s| s.category == ProcessCategory::Background)
+            .unwrap();
         assert!((bg.disk_activity_bps as f64 - 20.0).abs() < 0.01);
-        let ff = segs.iter().find(|s| s.category == ProcessCategory::User).unwrap();
+        let ff = segs
+            .iter()
+            .find(|s| s.category == ProcessCategory::User)
+            .unwrap();
         assert!((ff.disk_activity_bps as f64 - 60.0).abs() < 0.01);
     }
 

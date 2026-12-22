@@ -112,7 +112,9 @@ impl DefinitionsDb {
 
     pub fn load_settings(&self) -> Result<Settings> {
         let get = |key: &str| -> Result<Option<String>> {
-            let mut stmt = self.conn.prepare("SELECT value FROM settings WHERE key = ?1")?;
+            let mut stmt = self
+                .conn
+                .prepare("SELECT value FROM settings WHERE key = ?1")?;
             let mut rows = stmt.query([key])?;
             match rows.next()? {
                 Some(row) => Ok(Some(row.get(0)?)),
@@ -142,8 +144,14 @@ impl DefinitionsDb {
             )?;
             Ok(())
         };
-        set("cpu_threshold_percent", &settings.cpu_threshold_percent.to_string())?;
-        set("mem_threshold_percent", &settings.mem_threshold_percent.to_string())?;
+        set(
+            "cpu_threshold_percent",
+            &settings.cpu_threshold_percent.to_string(),
+        )?;
+        set(
+            "mem_threshold_percent",
+            &settings.mem_threshold_percent.to_string(),
+        )?;
         set(
             "disk_activity_threshold_bps",
             &settings.disk_activity_threshold_bps.to_string(),

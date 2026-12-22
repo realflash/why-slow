@@ -2,11 +2,7 @@ use crate::core::model::{AppAllocation, ProcessCategory, ProcessInfo};
 
 /// Categorise a process using stored allocations first, then fall back to
 /// the definition-based rules.
-pub fn categorize(
-    proc: &ProcessInfo,
-    allocations: &[AppAllocation],
-    os: &str,
-) -> ProcessCategory {
+pub fn categorize(proc: &ProcessInfo, allocations: &[AppAllocation], os: &str) -> ProcessCategory {
     // 1. Stored allocation override (user or system).
     for alloc in allocations {
         if alloc.launch_identity == proc.launch_identity && alloc.os == os {
@@ -50,27 +46,32 @@ pub fn group_into_apps(
     let mut map: HashMap<String, AppAggregate> = HashMap::new();
     for proc in processes {
         let cat = categorize(proc, allocations, os);
-        let entry = map.entry(proc.launch_identity.clone()).or_insert(AppAggregate {
-            launch_identity: proc.launch_identity.clone(),
-            binary_path: proc.binary_path.clone(),
-            category: cat,
-            pids: Vec::new(),
-            total_cpu: 0.0,
-            total_rss_kb: 0,
-            total_disk_bps: 0,
-            has_gui_window: false,
-        });
+        let entry = map
+            .entry(proc.launch_identity.clone())
+            .or_insert(AppAggregate {
+                launch_identity: proc.launch_identity.clone(),
+                binary_path: proc.binary_path.clone(),
+                category: cat,
+                pids: Vec::new(),
+                total_cpu: 0.0,
+                total_rss_kb: 0,
+                total_disk_bps: 0,
+                has_gui_window: false,
+            });
         entry.pids.push(proc.pid);
         entry.total_cpu += proc.cpu_percent;
         entry.total_rss_kb += proc.rss_kb;
-        entry.total_disk_bps +=
-            proc.disk_read_bytes_per_sec + proc.disk_write_bytes_per_sec;
+        entry.total_disk_bps += proc.disk_read_bytes_per_sec + proc.disk_write_bytes_per_sec;
         if proc.has_gui_window {
             entry.has_gui_window = true;
         }
     }
     let mut apps: Vec<AppAggregate> = map.into_values().collect();
-    apps.sort_by(|a, b| b.total_cpu.partial_cmp(&a.total_cpu).unwrap_or(std::cmp::Ordering::Equal));
+    apps.sort_by(|a, b| {
+        b.total_cpu
+            .partial_cmp(&a.total_cpu)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
     apps
 }
 
@@ -116,61 +117,67 @@ mod tests {
 
     #[test]
     fn categorize_by_definition_gui_window_is_user() {
-        let proc = make_proc(1,"/usr/bin/firefox", "firefox", true, 10.0, 0, 0, 0);
+        let proc = make_proc(1, "/usr/bin/firefox", "firefox", true, 10.0, 0, 0, 0);
         assert_eq!(categorize_by_definition(&proc), ProcessCategory::User);
     }
 
     #[test]
     fn categorize_by_definition_usr_bin_system_no_window() {
-        let proc = make_proc(1,"/usr/bin/sshd", "sshd", false, 10.0, 0, 0, 0);
+        let proc = make_proc(1, "/usr/bin/sshd", "sshd", false, 10.0, 0, 0, 0);
         assert_eq!(categorize_by_definition(&proc), ProcessCategory::System);
     }
 
     #[test]
     fn categorize_by_definition_bin_system_no_window() {
-        let proc = make_proc(1,"/bin/ls", "ls", false, 10.0, 0, 0, 0);
+        let proc = make_proc(1, "/bin/ls", "ls", false, 10.0, 0, 0, 0);
         assert_eq!(categorize_by_definition(&proc), ProcessCategory::System);
     }
 
     #[test]
     fn categorize_by_definition_sbin_system_no_window() {
-        let proc = make_proc(1,"/sbin/init", "init", false, 10.0, 0, 0, 0);
+        let proc = make_proc(1, "/sbin/init", "init", false, 10.0, 0, 0, 0);
         assert_eq!(categorize_by_definition(&proc), ProcessCategory::System);
     }
 
     #[test]
     fn categorize_by_definition_opt_is_background() {
-        let proc = make_proc(1,"/opt/google/chrome/chrome", "chrome", false, 10.0, 0, 0, 0);
+        let proc = make_proc(
+            1,
+            "/opt/google/chrome/chrome",
+            "chrome",
+            false,
+            10.0,
+            0,
+            0,
+            0,
+        );
         assert_eq!(categorize_by_definition(&proc), ProcessCategory::Background);
     }
 
     #[test]
     fn categorize_by_definition_home_is_background() {
-        let proc = make_proc(1,"/home/user/app", "app", false, 10.0, 0, 0, 0);
+        let proc = make_proc(1, "/home/user/app", "app", false, 10.0, 0, 0, 0);
         assert_eq!(categorize_by_definition(&proc), ProcessCategory::Background);
     }
 
     #[test]
     fn categorize_by_definition_usr_local_is_system() {
         // /usr/local/ starts with /usr/, so it matches the System rule first.
-        let proc = make_proc(1,"/usr/local/bin/app", "app", false, 10.0, 0, 0, 0);
+        let proc = make_proc(1, "/usr/local/bin/app", "app", false, 10.0, 0, 0, 0);
         assert_eq!(categorize_by_definition(&proc), ProcessCategory::System);
     }
 
     #[test]
     fn categorize_by_definition_unknown_path_is_system() {
-        let proc = make_proc(1,"/var/lib/something", "something", false, 10.0, 0, 0, 0);
+        let proc = make_proc(1, "/var/lib/something", "something", false, 10.0, 0, 0, 0);
         assert_eq!(categorize_by_definition(&proc), ProcessCategory::System);
     }
 
     #[test]
     fn categorize_allocation_override_takes_precedence() {
-        let proc = make_proc(1,"/opt/custom/app", "app", false, 10.0, 0, 0, 0);
+        let proc = make_proc(1, "/opt/custom/app", "app", false, 10.0, 0, 0, 0);
         // Without override → Background (/opt/)
-        assert_eq!(
-            categorize(&proc, &[], "linux"),
-            ProcessCategory::Background
-        );
+        assert_eq!(categorize(&proc, &[], "linux"), ProcessCategory::Background);
         // With User override → User
         let allocations = vec![AppAllocation {
             id: None,
@@ -191,7 +198,7 @@ mod tests {
 
     #[test]
     fn categorize_allocation_os_filtered() {
-        let proc = make_proc(1,"/opt/custom/app", "app", false, 10.0, 0, 0, 0);
+        let proc = make_proc(1, "/opt/custom/app", "app", false, 10.0, 0, 0, 0);
         let allocations = vec![AppAllocation {
             id: None,
             launch_identity: "app".to_string(),
@@ -228,7 +235,8 @@ mod tests {
 
     #[test]
     fn group_into_apps_separate_profiles_stay_separate() {
-        let p_default = make_proc(1,
+        let p_default = make_proc(
+            1,
             "/usr/bin/chrome",
             "chrome --profile-directory=Default",
             true,
@@ -237,7 +245,8 @@ mod tests {
             0,
             0,
         );
-        let p_work = make_proc(1,
+        let p_work = make_proc(
+            1,
             "/usr/bin/chrome",
             "chrome --profile-directory=Work",
             true,
@@ -248,18 +257,15 @@ mod tests {
         );
         let apps = group_into_apps(&[p_default, p_work], &[], "linux");
         assert_eq!(apps.len(), 2);
-        let identities: Vec<&str> = apps
-            .iter()
-            .map(|a| a.launch_identity.as_str())
-            .collect();
+        let identities: Vec<&str> = apps.iter().map(|a| a.launch_identity.as_str()).collect();
         assert!(identities.contains(&"chrome --profile-directory=Default"));
         assert!(identities.contains(&"chrome --profile-directory=Work"));
     }
 
     #[test]
     fn group_into_apps_sorted_by_cpu_descending() {
-        let p_low = make_proc(1,"/a", "a", false, 5.0, 0, 0, 0);
-        let p_high = make_proc(1,"/b", "b", false, 50.0, 0, 0, 0);
+        let p_low = make_proc(1, "/a", "a", false, 5.0, 0, 0, 0);
+        let p_high = make_proc(1, "/b", "b", false, 50.0, 0, 0, 0);
         let apps = group_into_apps(&[p_low, p_high], &[], "linux");
         assert_eq!(apps.len(), 2);
         assert_eq!(apps[0].launch_identity, "b");
@@ -270,7 +276,7 @@ mod tests {
 
     #[test]
     fn group_into_apps_allocation_override_applies() {
-        let proc = make_proc(1,"/opt/custom/app", "app", false, 10.0, 0, 0, 0);
+        let proc = make_proc(1, "/opt/custom/app", "app", false, 10.0, 0, 0, 0);
         let allocations = vec![AppAllocation {
             id: None,
             launch_identity: "app".to_string(),

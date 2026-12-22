@@ -18,7 +18,11 @@ fn main() {
     let app_dir = data_dir();
     let db_path = app_dir.join("definitions.db");
 
-    let os = if cfg!(target_os = "linux") { "linux" } else { "unknown" };
+    let os = if cfg!(target_os = "linux") {
+        "linux"
+    } else {
+        "unknown"
+    };
 
     let platform = match crate::platform::linux::Platform::new(&db_path, os) {
         Ok(p) => p,

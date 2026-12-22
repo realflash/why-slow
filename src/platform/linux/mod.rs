@@ -4,10 +4,10 @@ pub mod ui;
 use crate::core::db::DefinitionsDb;
 use crate::core::model::Settings;
 use crate::platform::linux::proc::ProcessScanner;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::Path;
 use std::rc::Rc;
-use std::cell::RefCell;
 
 pub struct Platform {
     pub scanner: ProcessScanner,
@@ -31,7 +31,10 @@ impl Platform {
         let scanner = ProcessScanner::new(os);
         // One smoother per chart, 5-sample window (~10 seconds at 2s refresh).
         let mut smoothers = HashMap::new();
-        smoothers.insert("Processor".to_string(), crate::core::model::Smoother::new(5));
+        smoothers.insert(
+            "Processor".to_string(),
+            crate::core::model::Smoother::new(5),
+        );
         smoothers.insert("Memory".to_string(), crate::core::model::Smoother::new(5));
         smoothers.insert("Storage".to_string(), crate::core::model::Smoother::new(5));
         Ok(Self {

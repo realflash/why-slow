@@ -52,7 +52,9 @@ impl ProcessScanner {
         let mut procs = Vec::new();
 
         for pid in pids {
-            if let Some(info) = read_process(pid, now_ns, &mut self.prev_pid_stat, &mut self.prev_pid_io) {
+            if let Some(info) =
+                read_process(pid, now_ns, &mut self.prev_pid_stat, &mut self.prev_pid_io)
+            {
                 procs.push(info);
             }
         }
@@ -60,7 +62,11 @@ impl ProcessScanner {
         procs
     }
 
-    pub fn categorize_and_group(&mut self, processes: &[ProcessInfo], allocations: &[crate::core::model::AppAllocation]) -> Vec<AppAggregate> {
+    pub fn categorize_and_group(
+        &mut self,
+        processes: &[ProcessInfo],
+        allocations: &[crate::core::model::AppAllocation],
+    ) -> Vec<AppAggregate> {
         // Annotate each process with its resolved category.
         let annotated: Vec<(ProcessInfo, ProcessCategory)> = processes
             .iter()
@@ -75,21 +81,22 @@ impl ProcessScanner {
         use std::collections::HashMap;
         let mut map: HashMap<String, AppAggregate> = HashMap::new();
         for (proc, cat) in &annotated {
-            let entry = map.entry(proc.launch_identity.clone()).or_insert(AppAggregate {
-                launch_identity: proc.launch_identity.clone(),
-                binary_path: proc.binary_path.clone(),
-                category: *cat,
-                pids: Vec::new(),
-                total_cpu: 0.0,
-                total_rss_kb: 0,
-                total_disk_bps: 0,
-                has_gui_window: false,
-            });
+            let entry = map
+                .entry(proc.launch_identity.clone())
+                .or_insert(AppAggregate {
+                    launch_identity: proc.launch_identity.clone(),
+                    binary_path: proc.binary_path.clone(),
+                    category: *cat,
+                    pids: Vec::new(),
+                    total_cpu: 0.0,
+                    total_rss_kb: 0,
+                    total_disk_bps: 0,
+                    has_gui_window: false,
+                });
             entry.pids.push(proc.pid);
             entry.total_cpu += proc.cpu_percent;
             entry.total_rss_kb += proc.rss_kb;
-            entry.total_disk_bps +=
-                proc.disk_read_bytes_per_sec + proc.disk_write_bytes_per_sec;
+            entry.total_disk_bps += proc.disk_read_bytes_per_sec + proc.disk_write_bytes_per_sec;
             if proc.has_gui_window {
                 entry.has_gui_window = true;
             }
@@ -114,9 +121,17 @@ pub fn read_system_memory_kb() -> (u64, u64) {
     let mut available = 0u64;
     for line in content.lines() {
         if let Some(rest) = line.strip_prefix("MemTotal:") {
-            total = rest.split_whitespace().next().and_then(|s| s.parse().ok()).unwrap_or(0);
+            total = rest
+                .split_whitespace()
+                .next()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0);
         } else if let Some(rest) = line.strip_prefix("MemAvailable:") {
-            available = rest.split_whitespace().next().and_then(|s| s.parse().ok()).unwrap_or(0);
+            available = rest
+                .split_whitespace()
+                .next()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0);
         }
     }
     (total, available)
@@ -179,20 +194,13 @@ fn read_process(
     let rss_kb = parse_status_kb(&status, "VmRSS:").unwrap_or(0);
 
     // Disk I/O from /proc/<pid>/io
-    let (read_bytes, write_bytes) =
-        parse_io_bytes(&proc_root).unwrap_or((0, 0));
+    let (read_bytes, write_bytes) = parse_io_bytes(&proc_root).unwrap_or((0, 0));
 
     // CPU percent (delta since last sample)
     let cpu_percent = cpu_delta(pid, utime, stime, now_ns, prev_stat);
 
     // Disk activity bytes/sec (delta since last sample) — tracked separately
-    let (read_bps, write_bps) = io_delta(
-        pid,
-        read_bytes,
-        write_bytes,
-        now_ns,
-        prev_io,
-    );
+    let (read_bps, write_bps) = io_delta(pid, read_bytes, write_bytes, now_ns, prev_io);
 
     // Detect GUI window: does the process hold a connection to the display server?
     let has_gui_window = has_display_connection(pid)
@@ -330,10 +338,15 @@ pub fn compute_disk_saturation_threshold_bps() -> u64 {
     }
 
     // Total sectors across all devices (512 bytes per sector).
-    let total_sectors: u64 = stats.iter().map(|s| s.sectors_read + s.sectors_written).sum();
+    let total_sectors: u64 = stats
+        .iter()
+        .map(|s| s.sectors_read + s.sectors_written)
+        .sum();
 
     // Detect device type: if any device is SSD, use higher threshold.
-    let any_ssd = stats.iter().any(|s| is_rotational(&s.device) == Some(false));
+    let any_ssd = stats
+        .iter()
+        .any(|s| is_rotational(&s.device) == Some(false));
 
     // Estimate MB/s: sectors * 512 bytes. This is cumulative since boot,
     // so we use it as a rough capacity indicator rather than current rate.
@@ -453,12 +466,38 @@ fn is_known_gui_binary(binary_path: &str) -> bool {
         .map(|s| s.to_string_lossy().to_lowercase())
         .unwrap_or_default();
     const GUI_APPS: &[&str] = &[
-        "firefox", "chrome", "chromium", "google-chrome", "brave", "edge",
-        "nautilus", "dolphin", "thunar", "nemo", "gedit", "kate", "mousepad",
-        "libreoffice", "writer", "calc", "impress", "evince", "okular",
-        "vlc", "spotify", "discord", "telegram", "signal",
-        "gnome-terminal", "konsole", "xfce4-terminal", "alacritty", "kitty",
-        "code", "sublime_text", "atom",
+        "firefox",
+        "chrome",
+        "chromium",
+        "google-chrome",
+        "brave",
+        "edge",
+        "nautilus",
+        "dolphin",
+        "thunar",
+        "nemo",
+        "gedit",
+        "kate",
+        "mousepad",
+        "libreoffice",
+        "writer",
+        "calc",
+        "impress",
+        "evince",
+        "okular",
+        "vlc",
+        "spotify",
+        "discord",
+        "telegram",
+        "signal",
+        "gnome-terminal",
+        "konsole",
+        "xfce4-terminal",
+        "alacritty",
+        "kitty",
+        "code",
+        "sublime_text",
+        "atom",
     ];
     GUI_APPS.iter().any(|&g| name.contains(g))
 }
