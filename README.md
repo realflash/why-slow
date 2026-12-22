@@ -40,6 +40,52 @@ Linux is the primary target. Windows and Mac builds reuse the same core logic wi
 
 Linux releases are distributed as a single standalone binary plus a `.desktop` file for your applications menu. No runtime environment needs to be installed first.
 
+## Building from source
+
+`why-slow` is written in Rust and compiles to a standalone native binary with no heavy runtime dependency.
+
+### System packages (Debian/Ubuntu/Mint)
+
+Install these before building:
+
+```bash
+sudo apt-get install -y build-essential pkg-config libgtk-4-dev libsqlite3-dev
+```
+
+`libgtk-4-dev` pulls in the GTK4 transitive development dependencies (pango, cairo, gdk-pixbuf, glib, harfbuzz, freetype, fontconfig, libpng, libjpeg, libtiff, libwebp, zlib, brotli, xcb, pixman, libffi, graphite2, fribidi, thai, expat, libmount, libselinux, libblkid, libdatrie, libsepol, liblzma, libdeflate, libzstd, libsharpyuv, and others).
+
+### Rust toolchain
+
+The project is built with Cargo. Install Rust via rustup:
+
+```bash
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+source $HOME/.cargo/env
+```
+
+### Build
+
+```bash
+cargo build --release
+```
+
+The resulting binary is at `target/release/why-slow`. It links GTK4 and SQLite dynamically, so those libraries must be present on any machine where the binary runs (they are standard on virtually all Linux desktops).
+
+## Supported operating systems
+
+### Linux
+- Minimum kernel: **5.4 LTS** (covers Ubuntu 20.04+, Debian 10+, RHEL 8+, and similar).
+- Pressure-stall information auto-launch requires kernel **4.20+**; older kernels fall back to periodic polling.
+- GTK4 userspace (glibc 2.28+).
+
+### Windows (future)
+- Minimum: **Windows 10 version 21H2** (Windows 11 also supported).
+
+### macOS (future)
+- Minimum: **macOS 10.15 Catalina** (Intel) / **macOS 11.0 Big Sur** (Apple Silicon).
+
+Linux is the primary target. Windows and Mac builds reuse the same core logic with platform-specific UI layers, distributed as separate native binaries from the same source tree.
+
 See [planning/EPIC_001_Linux_GUI/stories.md](planning/EPIC_001_Linux_GUI/stories.md) for the full user stories and acceptance criteria, [implementation.md](planning/EPIC_001_Linux_GUI/implementation.md) for the technical design, and [testing.md](planning/EPIC_001_Linux_GUI/testing.md) for the testing and release strategy.
 
 ## License
