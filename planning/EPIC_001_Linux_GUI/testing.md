@@ -39,8 +39,24 @@
 - **Goal:** Catch layout regressions and missing warning text early.
 
 ### 4. End-to-end tests (Linux CI)
-- **Scope:** Full app flow — auto-launch trigger under simulated pressure, pie-chart rendering, right-click "Move to category", end/pause confirmation dialog, settings persistence.
-- **Method:** Launch binary under `systemd --user` or directly; drive with `dogtail`/`ydotool` or verify via D-Bus/screenshot assertions.
+- **Scope:** Full app flow — auto-launch trigger under simulated pressure, pie-chart rendering, right-click "Move to category" (US-009), end/pause confirmation dialog, settings persistence.
+- **Method:**
+  1. Start Xvfb on a virtual display (e.g. `Xvfb :99 -screen 0 1024x768x24`).
+  2. Launch `target/release/why-slow` with `DISPLAY=:99`.
+  3. Wait ~6s for the window to open and the first pie-chart refresh to complete.
+  4. For US-009: drive the GUI with **dogtail** (AT-SPI accessibility, primary) or **ydotool** (raw input, fallback) to:
+     - Right-click on a User pie-chart segment.
+     - Select "Move to category > Background" from the context menu.
+     - Assert the Definitions DB now contains an override row for that app's launch identity + os with category=Background and override_source=user.
+     - Assert the pie chart redraws immediately with the segment moved to the Background group.
+     - Restart the app and assert the override persists (segment still shows as Background).
+  5. For settings/menus/text input: use dogtail to click settings controls, type into text boxes, and read back resulting values; assert DB/settings reflect changes.
+  6. For visual assertions: capture screenshots with `import -window root` (ImageMagick) and compare against expectations.
+- **Tooling required (install before running E2E):**
+  - `Xvfb` / `xvfb-run` — virtual display (installed in this environment).
+  - `imagemagick` (`import`) — screenshots (installed in this environment).
+  - `python3-dogtail` — primary GUI automation (NOT installed; requires `sudo apt install python3-dogtail`).
+  - `ydotool` — fallback input automation (NOT installed; requires `sudo apt install ydotool`).
 - **Goal:** Verify the user-facing behavior works end-to-end, not just in isolation.
 
 ### 5. Resource-constrained testing (critical)
