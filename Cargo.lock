@@ -875,6 +875,7 @@ dependencies = [
  "cairo-rs",
  "glib",
  "gtk4",
+ "libc",
  "rusqlite",
  "serde",
 ]

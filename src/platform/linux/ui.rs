@@ -1,7 +1,8 @@
 use crate::core::db::DefinitionsDb;
-use crate::core::model::{warning_message, AlertState, PieChartData, ProcessCategory, Settings};
+use crate::core::model::{TopProcessInfo, warning_message, AlertState, PieChartData, ProcessCategory, Settings};
 use crate::platform::linux::proc::ProcessScanner;
-use gtk4::{prelude::*, Application, ApplicationWindow, DrawingArea, GestureClick, Popover};
+use gtk4::{prelude::*, Application, ApplicationWindow, DrawingArea, GestureClick, Popover, MessageDialog, MessageType, ButtonsType, ResponseType};
+use libc;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -14,6 +15,7 @@ pub struct AppState {
     pub os: String,
     pub right_click_target: Rc<RefCell<Option<(String, String, String)>>>,
     pub segment_identities: Rc<RefCell<HashMap<(String, String), String>>>,
+    pub top_process: Rc<RefCell<Option<TopProcessInfo>>>,
 }
 
 pub fn run(app_state: Rc<RefCell<AppState>>) {
@@ -66,6 +68,65 @@ fn build_ui(app: &Application, state: Rc<RefCell<AppState>>) {
         show_settings_dialog(&settings_state);
     });
     box_.append(&settings_btn);
+
+    let end_btn = gtk4::Button::with_label("End Top Process");
+    end_btn.set_halign(gtk4::Align::Start);
+    end_btn.set_sensitive(false);
+    let end_state = state.clone();
+    end_btn.connect_clicked(move |_| {
+        show_end_process_confirmation(&end_state);
+    });
+    box_.append(&end_btn);
+
+    let alloc_btn = gtk4::Button::with_label("Manage Allocations");
+    alloc_btn.set_halign(gtk4::Align::Start);
+    let alloc_state = state.clone();
+    alloc_btn.connect_clicked(move |_| {
+        show_allocation_manager(&alloc_state);
+    });
+    box_.append(&alloc_btn);
+
+    let top_label = gtk4::Label::builder()
+        .label("")
+        .halign(gtk4::Align::Start)
+        .wrap(true)
+        .margin_top(6)
+        .margin_bottom(4)
+        .build();
+    let top_label_clone = top_label.clone();
+    let top_state = state.clone();
+    glib::timeout_add_seconds_local(2, move || {
+        let state = top_state.borrow();
+        let tp = state.top_process.borrow().clone();
+        drop(state);
+        if let Some(info) = tp {
+            let (desc, safety) = crate::core::model::describe_top_process(&info.name, &info.binary_path);
+            let color = match safety.as_str() {
+                "unsafe" => "red",
+                "caution" => "orange",
+                _ => "green",
+            };
+            top_label_clone.set_markup(&format!(
+                "<span color=\"{}\" size=\"small\">{}</span>",
+                color, desc
+            ));
+        } else {
+            top_label_clone.set_label("");
+        }
+        glib::ControlFlow::Continue
+    });
+    box_.append(&top_label);
+
+    // Store end button ref so rebuild_charts can enable/disable it.
+    let end_btn_clone = end_btn.clone();
+    let end_state_cb = state.clone();
+    glib::timeout_add_seconds_local(2, move || {
+        let state = end_state_cb.borrow();
+        let has_top = state.top_process.borrow().is_some();
+        drop(state);
+        end_btn_clone.set_sensitive(has_top);
+        glib::ControlFlow::Continue
+    });
 
     let charts_box = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Horizontal)
@@ -335,6 +396,28 @@ fn rebuild_charts(state: &mut AppState) {
     // heaviest apps are drawn first; the pie itself is order-independent.
     user_apps.sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
 
+    // Identify the single top user process (by CPU) so it can be ended.
+    let mut top_process: Option<TopProcessInfo> = None;
+    for proc in &processes {
+        if categorize(proc, &allocations, &state.os) != ProcessCategory::User {
+            continue;
+        }
+        let candidate = TopProcessInfo {
+            pid: proc.pid,
+            name: app_label(&proc.binary_path),
+            binary_path: proc.binary_path.clone(),
+            cpu_percent: proc.cpu_percent,
+            rss_kb: proc.rss_kb,
+        };
+        let replace = top_process
+            .as_ref()
+            .map_or(true, |cur| proc.cpu_percent > cur.cpu_percent);
+        if replace {
+            top_process = Some(candidate);
+        }
+    }
+    *state.top_process.borrow_mut() = top_process;
+
     // Record segment -> launch_identity mapping for context menu hit-testing.
     for (li, name, _, _, _) in &user_apps {
         segment_identities.insert(("Processor".to_string(), name.clone()), li.clone());
@@ -363,7 +446,8 @@ fn rebuild_charts(state: &mut AppState) {
         title: "Processor".into(),
         description: "Processor means how hard the computer's brain is working".into(),
         segments: build_segments(&user_proc, sys_cpu, bg_cpu, total_cpu),
-        total: total_cpu,
+        total: 100.0,
+        used_percent: total_cpu,
         alert_state: AlertState::Normal,
     });
     // Show what fraction of physical RAM is in use. Summing per-process RSS
@@ -379,7 +463,8 @@ fn rebuild_charts(state: &mut AppState) {
         title: "Memory".into(),
         description: "Memory means how much working space apps are using right now".into(),
         segments: build_mem_segments(&user_mem, sys_mem as f64, bg_mem as f64, mem_denom_kb),
-        total: mem_used_pct,
+        total: 100.0,
+        used_percent: mem_used_pct,
         alert_state: AlertState::Normal,
     });
     charts.push(PieChartData {
@@ -387,6 +472,7 @@ fn rebuild_charts(state: &mut AppState) {
         description: "Storage means how much disk space is being used".into(),
         segments: build_disk_segments(&user_disk, sys_disk as f64, bg_disk as f64, total_disk_bps as f64),
         total: total_disk_bps as f64,
+        used_percent: total_disk_bps as f64,
         alert_state: AlertState::Normal,
     });
     evaluate(&mut charts, &state.settings.borrow());
@@ -481,11 +567,7 @@ fn draw_pie_chart(cr: &cairo::Context, width: f64, height: f64, chart: &PieChart
         (0.90, 0.70, 0.00),
     ];
 
-    let total: f64 = match chart.title.as_str() {
-        "Memory" => chart.segments.iter().map(|s| s.mem_percent).sum(),
-        "Storage" => chart.segments.iter().map(|s| s.disk_activity_bps as f64).sum(),
-        _ => chart.segments.iter().map(|s| s.cpu_percent).sum(),
-    };
+    let total: f64 = chart.total;
     if total <= 0.0 {
         draw_placeholder(cr, width, height, &chart.title);
         return;
@@ -593,12 +675,7 @@ fn segment_at_position(
         return None;
     }
 
-    let total: f64 = match chart.title.as_str() {
-        "Memory" => chart.segments.iter().map(|s| s.mem_percent).sum(),
-        "Storage" => chart.segments.iter().map(|s| s.disk_activity_bps as f64).sum(),
-        _ => chart.segments.iter().map(|s| s.cpu_percent).sum(),
-    };
-
+    let total: f64 = chart.total;
     if total <= 0.0 {
         return None;
     }
@@ -703,6 +780,181 @@ fn show_category_menu(
 
     popover.set_child(Some(&box_));
     popover.popup();
+}
+
+/// Show a confirmation dialog to end the top resource-consuming process.
+/// On confirmation, sends SIGTERM to the process's pid.
+fn show_end_process_confirmation(state: &Rc<RefCell<AppState>>) {
+    let info = state.borrow().top_process.borrow().clone();
+    let Some(info) = info else {
+        return;
+    };
+
+    let dialog = MessageDialog::builder()
+        .modal(true)
+        .destroy_with_parent(true)
+        .message_type(MessageType::Question)
+        .buttons(ButtonsType::Cancel)
+        .text(&format!("End process \"{}\" (PID {})?", info.name, info.pid))
+        .secondary_text(&format!(
+            "This will send a termination signal to \"{}\" (PID {}). Any unsaved work may be lost.",
+            info.name, info.pid
+        ))
+        .build();
+    dialog.add_button("End Process", ResponseType::Apply);
+    dialog.add_button("Cancel", ResponseType::Cancel);
+
+    let state_kill = state.clone();
+    let pid = info.pid;
+    dialog.connect_response(move |dlg, response| {
+        if response == ResponseType::Apply {
+            unsafe {
+                libc::kill(pid, libc::SIGTERM);
+            }
+            let mut state = state_kill.borrow_mut();
+            *state.top_process.borrow_mut() = None;
+            rebuild_charts(&mut *state);
+        }
+        dlg.close();
+    });
+
+    dialog.present();
+}
+
+/// Show a dialog to view and manage stored process allocations (US-007).
+/// Allows editing category and normal RAM, and deleting allocations.
+fn show_allocation_manager(state: &Rc<RefCell<AppState>>) {
+    let allocations = match state.borrow().db.load_allocations(&state.borrow().os) {
+        Ok(a) => a,
+        Err(_) => Vec::new(),
+    };
+
+    let dialog = gtk4::Dialog::builder()
+        .title("Manage Allocations")
+        .modal(true)
+        .destroy_with_parent(true)
+        .default_width(600)
+        .default_height(400)
+        .build();
+
+    let content = dialog.content_area();
+    content.set_margin_top(12);
+    content.set_margin_bottom(12);
+    content.set_margin_start(12);
+    content.set_margin_end(12);
+    content.set_spacing(8);
+
+    let hint = gtk4::Label::builder()
+        .label("Stored category overrides. Changing a category takes effect on the next refresh.")
+        .halign(gtk4::Align::Start)
+        .wrap(true)
+        .build();
+    content.append(&hint);
+
+    let scrolled = gtk4::ScrolledWindow::builder()
+        .hexpand(true)
+        .vexpand(true)
+        .build();
+    content.append(&scrolled);
+
+    let list_box = gtk4::ListBox::builder()
+        .selection_mode(gtk4::SelectionMode::None)
+        .build();
+    scrolled.set_child(Some(&list_box));
+
+    let state_ref = state.clone();
+    for alloc in allocations {
+        let row = gtk4::ListBoxRow::builder()
+            .activatable(false)
+            .selectable(false)
+            .build();
+        let row_box = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(4)
+            .margin_top(6)
+            .margin_bottom(6)
+            .margin_start(8)
+            .margin_end(8)
+            .build();
+
+        let id_label = gtk4::Label::builder()
+            .label(&alloc.launch_identity)
+            .halign(gtk4::Align::Start)
+            .build();
+        id_label.set_markup(&format!("<b>{}</b>", alloc.launch_identity));
+        row_box.append(&id_label);
+
+        let cat_label = gtk4::Label::builder()
+            .label(&format!("Category: {}", alloc.category.label()))
+            .halign(gtk4::Align::Start)
+            .build();
+        row_box.append(&cat_label);
+
+        let ram_label = gtk4::Label::builder()
+            .label(&format!(
+                "Normal RAM: {}",
+                alloc.normal_ram_mb.map_or_else(|| "not set".to_string(), |m| format!("{} MB", m))
+            ))
+            .halign(gtk4::Align::Start)
+            .build();
+        row_box.append(&ram_label);
+
+        let btn_box = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Horizontal)
+            .spacing(6)
+            .hexpand(true)
+            .halign(gtk4::Align::End)
+            .build();
+
+        for (cat_label_txt, cat) in [
+            ("User", ProcessCategory::User),
+            ("Background", ProcessCategory::Background),
+            ("System", ProcessCategory::System),
+        ] {
+            let s = state_ref.clone();
+            let li = alloc.launch_identity.clone();
+            let os = state_ref.borrow().os.clone();
+            let btn = gtk4::Button::with_label(cat_label_txt);
+            btn.connect_clicked(move |_| {
+                let mut st = s.borrow_mut();
+                let _ = st.db.upsert_allocation(&crate::core::model::AppAllocation {
+                    id: None,
+                    launch_identity: li.clone(),
+                    category: cat,
+                    os: os.clone(),
+                    normal_ram_mb: None,
+                    override_source: crate::core::model::OverrideSource::User,
+                });
+                rebuild_charts(&mut *st);
+            });
+            btn_box.append(&btn);
+        }
+
+        let del_state = state_ref.clone();
+        let del_li = alloc.launch_identity.clone();
+        let del_os = state_ref.borrow().os.clone();
+        let del_btn = gtk4::Button::with_label("Delete");
+        del_btn.add_css_class("destructive");
+        del_btn.connect_clicked(move |_| {
+            let mut st = del_state.borrow_mut();
+            let _ = st.db.delete_allocation(&del_li, &del_os);
+            rebuild_charts(&mut *st);
+        });
+        btn_box.append(&del_btn);
+
+        row_box.append(&btn_box);
+        row.set_child(Some(&row_box));
+        list_box.append(&row);
+    }
+
+    let close_btn = gtk4::Button::with_label("Close");
+    let dlg_close = dialog.clone();
+    close_btn.connect_clicked(move |_| {
+        dlg_close.close();
+    });
+    content.append(&close_btn);
+
+    dialog.present();
 }
 
 /// Show a settings dialog for adjusting auto-launch thresholds.

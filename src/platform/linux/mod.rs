@@ -17,6 +17,7 @@ pub struct Platform {
     pub os: String,
     pub right_click_target: Rc<RefCell<Option<(String, String, String)>>>,
     pub segment_identities: Rc<RefCell<HashMap<(String, String), String>>>,
+    pub top_process: Rc<RefCell<Option<crate::core::model::TopProcessInfo>>>,
 }
 
 impl Platform {
@@ -33,6 +34,7 @@ impl Platform {
             os: os.to_string(),
             right_click_target: Rc::new(RefCell::new(None)),
             segment_identities: Rc::new(RefCell::new(HashMap::new())),
+            top_process: Rc::new(RefCell::new(None)),
         })
     }
 
@@ -51,6 +53,7 @@ impl Platform {
             os: self.os,
             right_click_target: self.right_click_target,
             segment_identities: self.segment_identities,
+            top_process: self.top_process,
         }));
         crate::platform::linux::ui::run(app_state);
     }

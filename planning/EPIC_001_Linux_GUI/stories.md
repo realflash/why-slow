@@ -1,4 +1,4 @@
-# EPIC_001_Linux_GUI
+# EPIC 001: Linux GUI
 
 ## US-001 As a non-technical Linux user, I want a GUI app that opens automatically when my system is resource constrained so I can see what is consuming my compute resources and take action.
 

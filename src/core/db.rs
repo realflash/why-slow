@@ -67,6 +67,14 @@ impl DefinitionsDb {
         Ok(())
     }
 
+    pub fn delete_allocation(&mut self, launch_identity: &str, os: &str) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM app_allocations WHERE launch_identity = ?1 AND os = ?2",
+            rusqlite::params![launch_identity, os],
+        )?;
+        Ok(())
+    }
+
     pub fn load_settings(&self) -> Result<Settings> {
         let get = |key: &str| -> Result<Option<String>> {
             let mut stmt = self.conn.prepare("SELECT value FROM settings WHERE key = ?1")?;
@@ -335,6 +343,29 @@ mod tests {
         assert_eq!(loaded.disk_activity_threshold_bps, 2);
         assert_eq!(loaded.window_width, 200);
         assert_eq!(loaded.window_height, 200);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn delete_allocation_removes_row() {
+        let path = temp_db_path("alloc_delete");
+        let _ = std::fs::remove_file(&path);
+        let mut db = DefinitionsDb::open(&path).expect("open db");
+        db.upsert_allocation(&test_alloc()).expect("upsert");
+        assert_eq!(db.load_allocations("linux").expect("load").len(), 1);
+        db.delete_allocation("firefox", "linux").expect("delete");
+        assert_eq!(db.load_allocations("linux").expect("load").len(), 0);
+        // Other OS rows unaffected.
+        db.upsert_allocation(&AppAllocation {
+            id: None,
+            launch_identity: "firefox".to_string(),
+            category: ProcessCategory::System,
+            os: "windows".to_string(),
+            normal_ram_mb: None,
+            override_source: OverrideSource::System,
+        })
+        .expect("upsert windows");
+        assert_eq!(db.load_allocations("windows").expect("load").len(), 1);
         let _ = std::fs::remove_file(&path);
     }
 }

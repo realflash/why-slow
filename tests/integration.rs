@@ -154,14 +154,16 @@ fn evaluate_flags_high_cpu_memory_and_disk() {
             title: "Processor".into(),
             description: "d".into(),
             segments: vec![],
-            total: 95.0,
+            total: 100.0,
+            used_percent: 95.0,
             alert_state: AlertState::Normal,
         },
         PieChartData {
             title: "Memory".into(),
             description: "d".into(),
             segments: vec![],
-            total: 95.0,
+            total: 100.0,
+            used_percent: 95.0,
             alert_state: AlertState::Normal,
         },
         PieChartData {
@@ -169,6 +171,7 @@ fn evaluate_flags_high_cpu_memory_and_disk() {
             description: "d".into(),
             segments: vec![],
             total: 60_000_000.0,
+            used_percent: 60_000_000.0,
             alert_state: AlertState::Normal,
         },
     ];
@@ -186,14 +189,16 @@ fn evaluate_leaves_low_usage_normal() {
             title: "Processor".into(),
             description: "d".into(),
             segments: vec![],
-            total: 10.0,
+            total: 100.0,
+            used_percent: 10.0,
             alert_state: AlertState::Normal,
         },
         PieChartData {
             title: "Memory".into(),
             description: "d".into(),
             segments: vec![],
-            total: 10.0,
+            total: 100.0,
+            used_percent: 10.0,
             alert_state: AlertState::Normal,
         },
         PieChartData {
@@ -201,6 +206,7 @@ fn evaluate_leaves_low_usage_normal() {
             description: "d".into(),
             segments: vec![],
             total: 1000.0,
+            used_percent: 1000.0,
             alert_state: AlertState::Normal,
         },
     ];
@@ -265,7 +271,8 @@ fn is_busy_and_alert_state_agree() {
         title: "Processor".into(),
         description: "d".into(),
         segments: vec![],
-        total: 90.0,
+        total: 100.0,
+        used_percent: 90.0,
         alert_state: AlertState::Normal,
     };
     assert!(is_busy(&chart, &settings));
@@ -276,7 +283,8 @@ fn is_busy_and_alert_state_agree() {
         title: "Processor".into(),
         description: "d".into(),
         segments: vec![],
-        total: 90.0,
+        total: 100.0,
+        used_percent: 90.0,
         alert_state: AlertState::Normal,
     };
     assert!(is_busy(&chart2, &settings));

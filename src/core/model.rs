@@ -60,13 +60,81 @@ pub struct Segment {
     pub disk_activity_bps: u64,
 }
 
+/// The top resource-consuming user process, tracked so it can be ended.
+#[derive(Debug, Clone)]
+pub struct TopProcessInfo {
+    pub pid: i32,
+    pub name: String,
+    pub binary_path: String,
+    pub cpu_percent: f64,
+    pub rss_kb: u64,
+}
+
+/// Plain-language description of what a process likely is and whether it is
+/// safe to stop.
+pub fn describe_top_process(name: &str, _binary_path: &str) -> (String, String) {
+    let lower = name.to_lowercase();
+    let (what, safe) = if lower.contains("browser")
+        || lower.contains("chrome")
+        || lower.contains("firefox")
+        || lower.contains("edge")
+        || lower.contains("safari")
+    {
+        (
+            "A web browser. It is generally safe to close; your tabs can be restored.",
+            "safe",
+        )
+    } else if lower.contains("code")
+        || lower.contains("idea")
+        || lower.contains("eclipse")
+        || lower.contains("vim")
+        || lower.contains("emacs")
+        || lower.contains("nano")
+    {
+        (
+            "A code editor or IDE. Save your work before closing.",
+            "caution",
+        )
+    } else if lower.contains("terminal")
+        || lower.contains("bash")
+        || lower.contains("zsh")
+        || lower.contains("sh")
+    {
+        (
+            "A terminal or shell. Closing it may stop any running commands inside.",
+            "caution",
+        )
+    } else if lower.contains("systemd")
+        || lower.contains("kernel")
+        || lower.contains("kthreadd")
+    {
+        (
+            "A core system process. Do not stop it; your system may become unstable.",
+            "unsafe",
+        )
+    } else {
+        (
+            "An application you started. Usually safe to close if you no longer need it.",
+            "safe",
+        )
+    };
+    (
+        format!("Top user process: \"{}\" — {}.", name, what),
+        safe.to_string(),
+    )
+}
+
 /// Data for one pie chart (Processor / Memory / Storage).
 #[derive(Debug, Clone)]
 pub struct PieChartData {
     pub title: String,
     pub description: String,
     pub segments: Vec<Segment>,
+    /// Normalization factor for rendering: system capacity (100% for all charts).
+    /// Segments are drawn relative to this value, leaving empty space for unused capacity.
     pub total: f64,
+    /// Actual utilization percentage for threshold evaluation.
+    pub used_percent: f64,
     pub alert_state: AlertState,
 }
 
@@ -208,5 +276,25 @@ mod tests {
         let s = Settings::default();
         let clamped = clamp_settings(&s);
         assert_eq!(clamped, s);
+    }
+
+    #[test]
+    fn describe_top_process_browser_is_safe() {
+        let (desc, safety) = describe_top_process("firefox", "/usr/bin/firefox");
+        assert!(desc.contains("firefox"));
+        assert!(desc.contains("browser"));
+        assert_eq!(safety, "safe");
+    }
+
+    #[test]
+    fn describe_top_process_system_is_unsafe() {
+        let (_desc, safety) = describe_top_process("systemd", "/usr/lib/systemd/systemd");
+        assert_eq!(safety, "unsafe");
+    }
+
+    #[test]
+    fn describe_top_process_unknown_is_safe() {
+        let (_desc, safety) = describe_top_process("someapp", "/usr/bin/someapp");
+        assert_eq!(safety, "safe");
     }
 }
