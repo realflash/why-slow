@@ -96,6 +96,24 @@ impl ProcessScanner {
     }
 }
 
+/// Read total and available physical memory (in kB) from /proc/meminfo.
+pub fn read_system_memory_kb() -> (u64, u64) {
+    let content = match fs::read_to_string("/proc/meminfo") {
+        Ok(c) => c,
+        Err(_) => return (0, 0),
+    };
+    let mut total = 0u64;
+    let mut available = 0u64;
+    for line in content.lines() {
+        if let Some(rest) = line.strip_prefix("MemTotal:") {
+            total = rest.split_whitespace().next().and_then(|s| s.parse().ok()).unwrap_or(0);
+        } else if let Some(rest) = line.strip_prefix("MemAvailable:") {
+            available = rest.split_whitespace().next().and_then(|s| s.parse().ok()).unwrap_or(0);
+        }
+    }
+    (total, available)
+}
+
 fn list_pids() -> Vec<i32> {
     let mut pids = Vec::new();
     if let Ok(entries) = fs::read_dir("/proc") {
@@ -117,29 +135,40 @@ fn read_process(
 ) -> Option<ProcessInfo> {
     let proc_root = format!("/proc/{}", pid);
 
-    let stat = fs::read_to_string(format!("{}/stat", proc_root)).ok()?;
     let status = fs::read_to_string(format!("{}/status", proc_root)).ok()?;
     let cmdline = fs::read(format!("{}/cmdline", proc_root)).ok()?;
 
-    // Parse /proc/<pid>/stat fields (space-separated; comm field may contain parens).
-    let fields: Vec<&str> = stat.split_whitespace().collect();
-    if fields.len() < 17 {
+    // Parse /proc/<pid>/stat. The comm field (field 2) is enclosed in
+    // parentheses and may contain spaces or parentheses, so we split on the
+    // first '(' and last ')' to isolate it, then parse the remaining fields.
+    let stat = fs::read_to_string(format!("{}/stat", proc_root)).ok()?;
+    let lparen = stat.find('(')?;
+    let last_paren = stat.rfind(')')?;
+    let comm = stat.get(lparen + 1..last_paren).unwrap_or("").to_string();
+    let rest = &stat[last_paren + 2..]; // skip ") "
+    let fields: Vec<&str> = rest.split_whitespace().collect();
+    // After comm: state(0) ppid(1) pgrp(2) session(3) tty_nr(4) tpgid(5)
+    //   flags(6) minflt(7) cminflt(8) majflt(9) cmajflt(10) utime(11) stime(12)
+    if fields.len() < 13 {
         return None;
     }
-    // field 13 = utime, 14 = stime (clock ticks)
-    let utime: u64 = fields[13].parse().unwrap_or(0);
-    let stime: u64 = fields[14].parse().unwrap_or(0);
+    let utime: u64 = fields[11].parse().unwrap_or(0);
+    let stime: u64 = fields[12].parse().unwrap_or(0);
 
     let cmdline: Vec<String> = cmdline
         .split(|b| *b == 0)
         .filter(|s| !s.is_empty())
         .map(|s| String::from_utf8_lossy(s).to_string())
         .collect();
-    let binary_path = cmdline.first().cloned().unwrap_or_default();
+    let binary_path = resolve_binary_path(
+        pid,
+        cmdline.first().map(String::as_str).unwrap_or(""),
+        &comm,
+    );
     let launch_identity = cmdline.join("\u{0001}");
 
     // RSS from /proc/<pid>/status (VmRSS in kB)
-    let rss_kb = parse_status_kb(&status, "VmRss:").unwrap_or(0);
+    let rss_kb = parse_status_kb(&status, "VmRSS:").unwrap_or(0);
 
     // Disk I/O from /proc/<pid>/io
     let (read_bytes, write_bytes) =
@@ -148,8 +177,14 @@ fn read_process(
     // CPU percent (delta since last sample)
     let cpu_percent = cpu_delta(pid, utime, stime, now_ns, prev_stat);
 
-    // Disk activity bytes/sec (delta since last sample)
-    let disk_bps = io_delta(pid, read_bytes, write_bytes, now_ns, prev_io);
+    // Disk activity bytes/sec (delta since last sample) — tracked separately
+    let (read_bps, write_bps) = io_delta(
+        pid,
+        read_bytes,
+        write_bytes,
+        now_ns,
+        prev_io,
+    );
 
     // Detect GUI window: does the process hold a connection to the display server?
     let has_gui_window = has_display_connection(pid)
@@ -164,9 +199,34 @@ fn read_process(
         has_gui_window,
         cpu_percent,
         rss_kb,
-        disk_read_bytes_per_sec: disk_bps / 2,
-        disk_write_bytes_per_sec: disk_bps / 2,
+        disk_read_bytes_per_sec: read_bps,
+        disk_write_bytes_per_sec: write_bps,
     })
+}
+
+/// Resolve the real executable path for a process.
+///
+/// `/proc/<pid>/exe` is authoritative, but some processes (notably Chrome)
+/// rewrite `argv[0]` to hold their entire command line as a single argument,
+/// so the raw `argv[0]` cannot be trusted as a path. When the `exe` symlink is
+/// unreadable (e.g. another user's process), fall back to the first whitespace
+/// token of `argv[0]`, and finally to the kernel's `comm` name.
+fn resolve_binary_path(pid: i32, argv0: &str, comm: &str) -> String {
+    if let Ok(target) = fs::read_link(format!("/proc/{}/exe", pid)) {
+        let s = target.to_string_lossy().to_string();
+        // A trailing " (deleted)" marks an unlinked executable.
+        if let Some(stripped) = s.strip_suffix(" (deleted)") {
+            return stripped.to_string();
+        }
+        if !s.is_empty() {
+            return s;
+        }
+    }
+    let token = argv0.split_whitespace().next().unwrap_or("");
+    if !token.is_empty() {
+        return token.to_string();
+    }
+    comm.to_string()
 }
 
 fn parse_status_kb(status: &str, key: &str) -> Option<u64> {
@@ -232,24 +292,26 @@ fn io_delta(
     write_bytes: u64,
     now_ns: u64,
     prev: &mut HashMap<i32, IoSample>,
-) -> u64 {
+) -> (u64, u64) {
     let sample = IoSample {
         read_bytes,
         write_bytes,
         timestamp_ns: now_ns,
     };
     if let Some(prev_sample) = prev.insert(pid, sample) {
-        let bytes_delta = read_bytes
-            .saturating_sub(prev_sample.read_bytes)
-            .saturating_add(write_bytes.saturating_sub(prev_sample.write_bytes));
+        let read_delta = read_bytes.saturating_sub(prev_sample.read_bytes);
+        let write_delta = write_bytes.saturating_sub(prev_sample.write_bytes);
         let time_delta_ns = now_ns.saturating_sub(prev_sample.timestamp_ns);
         if time_delta_ns > 0 {
-            (bytes_delta as f64 / (time_delta_ns as f64 / 1_000_000_000.0)) as u64
+            let seconds = time_delta_ns as f64 / 1_000_000_000.0;
+            let read_bps = (read_delta as f64 / seconds) as u64;
+            let write_bps = (write_delta as f64 / seconds) as u64;
+            (read_bps, write_bps)
         } else {
-            0
+            (0, 0)
         }
     } else {
-        0
+        (0, 0)
     }
 }
 

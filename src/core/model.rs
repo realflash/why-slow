@@ -67,6 +67,7 @@ pub struct PieChartData {
     pub description: String,
     pub segments: Vec<Segment>,
     pub total: f64,
+    pub alert_state: AlertState,
 }
 
 /// User-configurable thresholds for auto-launch.

@@ -3,7 +3,7 @@ use crate::core::model::{AlertState, PieChartData, Settings};
 /// Evaluate each pie chart against thresholds and set its alert state.
 pub fn evaluate(charts: &mut [PieChartData], settings: &Settings) {
     for chart in charts.iter_mut() {
-        let state = match chart.title.as_str() {
+        chart.alert_state = match chart.title.as_str() {
             "Processor" => {
                 if chart.total >= settings.cpu_threshold_percent {
                     AlertState::Busy
@@ -19,7 +19,6 @@ pub fn evaluate(charts: &mut [PieChartData], settings: &Settings) {
                 }
             }
             "Storage" => {
-                // Storage total is expressed as activity bps.
                 if chart.total >= settings.disk_activity_threshold_bps as f64 {
                     AlertState::Busy
                 } else {
@@ -28,9 +27,6 @@ pub fn evaluate(charts: &mut [PieChartData], settings: &Settings) {
             }
             _ => AlertState::Normal,
         };
-        // Stored on the chart via a side channel would be cleaner; here we keep
-        // it simple by letting the UI read total against thresholds directly.
-        let _ = state;
     }
 }
 

@@ -40,14 +40,20 @@ fn categorize_by_definition(proc: &ProcessInfo) -> ProcessCategory {
 /// Group a list of processes into app records keyed by launch_identity.
 /// Multiple windows of the same app collapse into one record.
 /// Independently launched profiles (e.g. Chrome --profile-directory) stay separate.
-pub fn group_into_apps(processes: &[ProcessInfo]) -> Vec<AppAggregate> {
+/// Uses stored allocations override, falling back to definition-based rules.
+pub fn group_into_apps(
+    processes: &[ProcessInfo],
+    allocations: &[AppAllocation],
+    os: &str,
+) -> Vec<AppAggregate> {
     use std::collections::HashMap;
     let mut map: HashMap<String, AppAggregate> = HashMap::new();
     for proc in processes {
+        let cat = categorize(proc, allocations, os);
         let entry = map.entry(proc.launch_identity.clone()).or_insert(AppAggregate {
             launch_identity: proc.launch_identity.clone(),
             binary_path: proc.binary_path.clone(),
-            category: categorize_by_definition(proc),
+            category: cat,
             pids: Vec::new(),
             total_cpu: 0.0,
             total_rss_kb: 0,
