@@ -1,0 +1,50 @@
+pub mod proc;
+pub mod ui;
+
+use crate::core::db::DefinitionsDb;
+use crate::core::model::Settings;
+use crate::platform::linux::proc::ProcessScanner;
+use std::path::Path;
+use std::rc::Rc;
+use std::cell::RefCell;
+
+pub struct Platform {
+    pub scanner: ProcessScanner,
+    pub db: DefinitionsDb,
+    pub settings: Rc<RefCell<Settings>>,
+    pub charts: Rc<RefCell<Vec<crate::core::model::PieChartData>>>,
+    pub os: String,
+}
+
+impl Platform {
+    pub fn new(db_path: &Path, os: &str) -> Result<Self, Box<dyn std::error::Error>> {
+        let db = DefinitionsDb::open(db_path)?;
+        let settings = db.load_settings()?;
+        let charts = Rc::new(RefCell::new(Vec::new()));
+        let scanner = ProcessScanner::new(os);
+        Ok(Self {
+            scanner,
+            db,
+            settings: Rc::new(RefCell::new(settings)),
+            charts,
+            os: os.to_string(),
+        })
+    }
+
+    pub fn save_settings(&mut self, settings: &Settings) -> Result<(), Box<dyn std::error::Error>> {
+        self.db.save_settings(settings)?;
+        *self.settings.borrow_mut() = settings.clone();
+        Ok(())
+    }
+
+    pub fn run_ui(self) {
+        let app_state = Rc::new(RefCell::new(crate::platform::linux::ui::AppState {
+            scanner: self.scanner,
+            db: self.db,
+            settings: self.settings,
+            charts: self.charts,
+            os: self.os,
+        }));
+        crate::platform::linux::ui::run(app_state);
+    }
+}
