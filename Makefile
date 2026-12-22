@@ -8,10 +8,13 @@ all: clean build test clippy fmt
 # Remove all build artifacts
 clean:
 	cargo clean
+	rm -rf release
 
-# Build release binary
+# Build release binary and copy to release/ folder
 build:
 	cargo build --release
+	mkdir -p release
+	cp target/release/why-slow release/why-slow
 
 # Run all tests (unit + integration)
 test:
