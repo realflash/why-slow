@@ -52,11 +52,7 @@
      - Restart the app and assert the override persists (segment still shows as Background).
   5. For settings/menus/text input: use dogtail to click settings controls, type into text boxes, and read back resulting values; assert DB/settings reflect changes.
   6. For visual assertions: capture screenshots with `import -window root` (ImageMagick) and compare against expectations.
-- **Tooling required (install before running E2E):**
-  - `Xvfb` / `xvfb-run` — virtual display (installed in this environment).
-  - `imagemagick` (`import`) — screenshots (installed in this environment).
-  - `python3-dogtail` — primary GUI automation (NOT installed; requires `sudo apt install python3-dogtail`).
-  - `ydotool` — fallback input automation (NOT installed; requires `sudo apt install ydotool`).
+- **Tooling:** Xvfb, `dogtail`/`ydotool`, ImageMagick `import` (see README for installation notes).
 - **Goal:** Verify the user-facing behavior works end-to-end, not just in isolation.
 
 ### 5. Resource-constrained testing (critical)

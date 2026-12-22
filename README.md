@@ -71,6 +71,23 @@ cargo build --release
 
 The resulting binary is at `target/release/why-slow`. It links GTK4 and SQLite dynamically, so those libraries must be present on any machine where the binary runs (they are standard on virtually all Linux desktops).
 
+### End-to-end test tooling (Linux CI)
+
+Running the E2E tests in [`planning/EPIC_001_Linux_GUI/testing.md`](planning/EPIC_001_Linux_GUI/testing.md) requires:
+
+```bash
+sudo apt-get install -y xvfb imagemagick python3-dogtail ydotool
+```
+
+| Tool | Purpose | Installed here |
+|------|---------|----------------|
+| `xvfb` / `Xvfb` | Virtual X display for headless GTK rendering | yes |
+| `imagemagick` (`import`) | Screenshot capture for visual assertions | yes |
+| `python3-dogtail` | AT-SPI GUI automation (right-click menus, settings, text input) | **no** |
+| `ydotool` | Fallback raw input automation | **no** |
+
+`python3-dogtail` is the primary driver; `ydotool` is the fallback if dogtail cannot reach GTK4's accessibility tree. Install both before running E2E.
+
 ## Supported operating systems
 
 ### Linux
