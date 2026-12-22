@@ -739,7 +739,12 @@ fn draw_pie_chart(cr: &cairo::Context, width: f64, height: f64, chart: &PieChart
         start_angle += sweep;
     }
 
-    let mut start_angle = -std::f64::consts::PI / 2.0;
+    // Always draw the circumference outline of the pie, regardless of
+    // how much is used, so the user can see the full capacity circle.
+    cr.set_source_rgb(0.6, 0.6, 0.6);
+    cr.set_line_width(1.5);
+    cr.arc(center_x, center_y, radius, 0.0, 2.0 * std::f64::consts::PI);
+    let _ = cr.stroke();
     for seg in chart.segments.iter() {
         let value = match chart.title.as_str() {
             "Memory" => seg.mem_percent,
