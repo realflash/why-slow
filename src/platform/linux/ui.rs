@@ -81,54 +81,83 @@ fn build_ui(app: &Application, state: Rc<RefCell<AppState>>) {
         .build();
     box_.append(&subtitle);
 
-    // Traditional menu bar: Settings, Manage Allocations, About, Quit.
-    let menu_box = gtk4::Box::builder()
-        .orientation(gtk4::Orientation::Horizontal)
-        .spacing(0)
-        .halign(gtk4::Align::Start)
-        .build();
-    box_.append(&menu_box);
+    // Traditional GTK4 Application menu bar via set_menubar.
+    let menu_model = gtk4::gio::Menu::new();
 
-    // Settings menu item.
+    // File section.
+    let file_section = gtk4::gio::Menu::new();
+    let file_quit_window = window.clone();
+    let file_quit_action = gtk4::gio::SimpleAction::new("file-quit", None);
+    let file_quit_window_c = file_quit_window.clone();
+    file_quit_action.connect_activate(move |_, _| {
+        file_quit_window_c.close();
+    });
+    app.add_action(&file_quit_action);
+    file_section.append(Some("Quit"), Some("app.file-quit"));
+
+    // View section.
+    let view_pause_state = state.clone();
+    let view_pause_btn_ref = Rc::new(RefCell::new(None::<gtk4::Button>));
+    let view_pause_action = gtk4::gio::SimpleAction::new("view-pause-resume", None);
+    let view_pause_state_c = view_pause_state.clone();
+    let view_pause_btn_ref_c = view_pause_btn_ref.clone();
+    view_pause_action.connect_activate(move |_, _| {
+        let mut st = view_pause_state_c.borrow_mut();
+        let currently_paused = *st.paused.borrow();
+        *st.paused.borrow_mut() = !currently_paused;
+        let new_label = if !currently_paused { "Resume" } else { "Pause" };
+        if let Some(btn) = view_pause_btn_ref_c.borrow().as_ref() {
+            btn.set_label(new_label);
+        }
+    });
+    app.add_action(&view_pause_action);
+    let view_section = gtk4::gio::Menu::new();
+    view_section.append(Some("Pause / Resume"), Some("app.view-pause-resume"));
+
+    // Settings section.
     let settings_state = state.clone();
-    let settings_btn = gtk4::Button::with_label("Settings");
-    settings_btn.set_halign(gtk4::Align::Start);
-    settings_btn.connect_clicked(move |_| {
-        show_settings_dialog(&settings_state);
+    let settings_action = gtk4::gio::SimpleAction::new("settings", None);
+    let settings_state_c = settings_state.clone();
+    settings_action.connect_activate(move |_, _| {
+        show_settings_dialog(&settings_state_c);
     });
-    menu_box.append(&settings_btn);
+    app.add_action(&settings_action);
 
-    // Manage Allocations menu item.
     let alloc_state = state.clone();
-    let alloc_btn = gtk4::Button::with_label("Manage Allocations");
-    alloc_btn.set_halign(gtk4::Align::Start);
-    alloc_btn.connect_clicked(move |_| {
-        show_allocation_manager(&alloc_state);
+    let alloc_action = gtk4::gio::SimpleAction::new("manage-allocations", None);
+    let alloc_state_c = alloc_state.clone();
+    alloc_action.connect_activate(move |_, _| {
+        show_allocation_manager(&alloc_state_c);
     });
-    menu_box.append(&alloc_btn);
+    app.add_action(&alloc_action);
+    let settings_section = gtk4::gio::Menu::new();
+    settings_section.append(Some("Settings"), Some("app.settings"));
+    settings_section.append(Some("Manage Allocations"), Some("app.manage-allocations"));
 
-    // About menu item.
-    let about_state = state.clone();
-    let about_btn = gtk4::Button::with_label("About");
-    about_btn.set_halign(gtk4::Align::Start);
-    about_btn.connect_clicked(move |_| {
-        show_about_dialog(&about_state);
+    // Help section.
+    let help_state = state.clone();
+    let about_action = gtk4::gio::SimpleAction::new("about", None);
+    let help_state_c = help_state.clone();
+    about_action.connect_activate(move |_, _| {
+        show_about_dialog(&help_state_c);
     });
-    menu_box.append(&about_btn);
+    app.add_action(&about_action);
+    let help_section = gtk4::gio::Menu::new();
+    help_section.append(Some("About"), Some("app.about"));
 
-    // Quit menu item.
-    let window_quit = window.clone();
-    let quit_btn = gtk4::Button::with_label("Quit");
-    quit_btn.set_halign(gtk4::Align::Start);
-    quit_btn.connect_clicked(move |_| {
-        window_quit.close();
-    });
-    menu_box.append(&quit_btn);
+    // Build menu bar: File | View | Settings | Help
+    menu_model.append_section(None, &file_section);
+    menu_model.append_section(None, &view_section);
+    menu_model.append_section(None, &settings_section);
+    menu_model.append_section(None, &help_section);
 
-    // Pause/Resume menu item.
+    app.set_menubar(Some(&menu_model));
+
+    // Pause/Resume toggle button (visible below menu bar).
     let pause_state = state.clone();
     let pause_btn = gtk4::Button::with_label("Pause");
     pause_btn.set_halign(gtk4::Align::Start);
+    *view_pause_btn_ref.borrow_mut() = Some(pause_btn.clone());
     let pause_btn_clone = pause_btn.clone();
     pause_btn.connect_clicked(move |_| {
         let mut st = pause_state.borrow_mut();
@@ -137,7 +166,7 @@ fn build_ui(app: &Application, state: Rc<RefCell<AppState>>) {
         let new_label = if !currently_paused { "Resume" } else { "Pause" };
         pause_btn_clone.set_label(new_label);
     });
-    menu_box.append(&pause_btn);
+    box_.append(&pause_btn);
 
     let end_btn = gtk4::Button::with_label("End Top Process");
     end_btn.set_halign(gtk4::Align::Start);
@@ -562,7 +591,7 @@ fn rebuild_charts(state: &mut AppState) {
     charts.clear();
     charts.push(PieChartData {
         title: "Processor".into(),
-        description: "Processor means how hard the computer's brain is working".into(),
+        description: "Does the work your applications request. Apps share processors.".into(),
         segments: build_segments(&user_proc, sys_cpu, bg_cpu, total_cpu),
         total: 100.0,
         used_percent: total_cpu,
@@ -580,7 +609,7 @@ fn rebuild_charts(state: &mut AppState) {
     };
     charts.push(PieChartData {
         title: "Memory".into(),
-        description: "Memory means how much working space apps are using right now".into(),
+        description: "Working memory in use. Apps share memory.".into(),
         segments: build_mem_segments(&user_mem, sys_mem as f64, bg_mem as f64, mem_denom_kb),
         total: 100.0,
         used_percent: mem_used_pct,
@@ -589,7 +618,7 @@ fn rebuild_charts(state: &mut AppState) {
     });
     charts.push(PieChartData {
         title: "Storage".into(),
-        description: "Storage means how much disk space is being used".into(),
+        description: "How busy your storage devices are saving and loading data. Apps share storage device(s).".into(),
         segments: build_disk_segments(
             &user_disk,
             sys_disk as f64,
