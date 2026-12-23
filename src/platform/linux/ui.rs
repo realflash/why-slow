@@ -48,7 +48,7 @@ fn build_ui(app: &Application, state: Rc<RefCell<AppState>>) {
     // CSS for alert tiles: pink background when a resource chart is busy.
     let css = gtk4::CssProvider::new();
     css.load_from_data(
-        ".alert-tile { background-color: rgba(1.0, 0.85, 0.85, 0.6); border-radius: 6px; }\n\
+        ".alert-tile { background-color: rgba(255, 217, 217, 0.6); border-radius: 6px; }\n\
          .menubar { background: transparent; padding: 0; margin: 0; }\n\
          button.menubar-item, menubutton.menubar-item { padding: 2px 8px; margin: 0; border: none; background: none; box-shadow: none; min-height: 0; min-width: 0; }\n\
          menubutton.menubar-item:hover { background: #cde; }\n\
@@ -366,9 +366,9 @@ fn build_ui(app: &Application, state: Rc<RefCell<AppState>>) {
             (&storage_col, &charts[2]),
         ] {
             if chart.alert_state.is_busy() {
-                col.style_context().add_class("alert-tile");
+                col.add_css_class("alert-tile");
             } else {
-                col.style_context().remove_class("alert-tile");
+                col.remove_css_class("alert-tile");
             }
         }
         drop(charts);
