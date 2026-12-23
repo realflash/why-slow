@@ -81,8 +81,9 @@ fn build_ui(app: &Application, state: Rc<RefCell<AppState>>) {
         .build();
     box_.append(&subtitle);
 
-    // Traditional in-window menu bar (Office 97 style): each menu is a
-    // MenuButton showing a text label, opening a dropdown popover.
+    // Traditional menu bar built from Gio.MenuModel menus: each top-level
+    // menu is a MenuButton whose popover is a PopoverMenu backed by a
+    // gio::Menu, with items bound to app-level actions.
     let menu_bar = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Horizontal)
         .spacing(0)
@@ -105,92 +106,71 @@ fn build_ui(app: &Application, state: Rc<RefCell<AppState>>) {
         pause_btn_clone.set_label(new_label);
     });
 
-    let make_menu = |label: &str, popover: &gtk4::Popover| -> gtk4::MenuButton {
+    let make_menu_button = |label: &str, menu: &gtk4::gio::Menu| -> gtk4::MenuButton {
+        let popover = gtk4::PopoverMenu::from_model(Some(menu));
         let mb = gtk4::MenuButton::new();
         mb.set_label(label);
-        mb.set_popover(Some(popover));
+        mb.set_popover(Some(&popover));
         mb
-    };
-    let make_popover = |items: Vec<(&str, Box<dyn Fn()>)>| -> gtk4::Popover {
-        let popover = gtk4::Popover::new();
-        let popover_box = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Vertical)
-            .spacing(0)
-            .margin_top(6)
-            .margin_bottom(6)
-            .margin_start(6)
-            .margin_end(6)
-            .build();
-        for (item_label, action) in items {
-            let item_btn = gtk4::Button::with_label(item_label);
-            item_btn.set_hexpand(true);
-            item_btn.set_halign(gtk4::Align::Fill);
-            let popover_ref = popover.clone();
-            item_btn.connect_clicked(move |_| {
-                action();
-                popover_ref.popdown();
-            });
-            popover_box.append(&item_btn);
-        }
-        popover.set_child(Some(&popover_box));
-        popover
     };
 
     // File menu.
     let file_quit_window = window.clone();
-    let file_popover = make_popover(vec![(
-        "Quit",
-        Box::new(move || {
-            file_quit_window.close();
-        }),
-    )]);
-    menu_bar.append(&make_menu("File", &file_popover));
+    let file_quit_action = gtk4::gio::SimpleAction::new("quit", None);
+    let file_quit_window_c = file_quit_window.clone();
+    file_quit_action.connect_activate(move |_, _| {
+        file_quit_window_c.close();
+    });
+    app.add_action(&file_quit_action);
+    let file_menu = gtk4::gio::Menu::new();
+    file_menu.append(Some("Quit"), Some("app.quit"));
+    menu_bar.append(&make_menu_button("File", &file_menu));
 
     // View menu.
     let view_pause_state = state.clone();
     let view_pause_btn = pause_btn_for_menu.clone();
-    let view_popover = make_popover(vec![(
-        "Pause / Resume",
-        Box::new(move || {
-            let mut st = view_pause_state.borrow_mut();
-            let currently_paused = *st.paused.borrow();
-            *st.paused.borrow_mut() = !currently_paused;
-            let new_label = if !currently_paused { "Resume" } else { "Pause" };
-            view_pause_btn.set_label(new_label);
-        }),
-    )]);
-    menu_bar.append(&make_menu("View", &view_popover));
+    let view_pause_action = gtk4::gio::SimpleAction::new("pause-resume", None);
+    view_pause_action.connect_activate(move |_, _| {
+        let mut st = view_pause_state.borrow_mut();
+        let currently_paused = *st.paused.borrow();
+        *st.paused.borrow_mut() = !currently_paused;
+        let new_label = if !currently_paused { "Resume" } else { "Pause" };
+        view_pause_btn.set_label(new_label);
+    });
+    app.add_action(&view_pause_action);
+    let view_menu = gtk4::gio::Menu::new();
+    view_menu.append(Some("Pause / Resume"), Some("app.pause-resume"));
+    menu_bar.append(&make_menu_button("View", &view_menu));
 
     // Settings menu.
     let settings_state = state.clone();
-    let settings_popover = make_popover(vec![
-        (
-            "Settings",
-            Box::new(move || {
-                show_settings_dialog(&settings_state);
-            }) as Box<dyn Fn()>,
-        ),
-        (
-            "Manage Allocations",
-            Box::new({
-                let alloc_state = state.clone();
-                move || {
-                    show_allocation_manager(&alloc_state);
-                }
-            }) as Box<dyn Fn()>,
-        ),
-    ]);
-    menu_bar.append(&make_menu("Settings", &settings_popover));
+    let settings_action = gtk4::gio::SimpleAction::new("settings", None);
+    settings_action.connect_activate(move |_, _| {
+        show_settings_dialog(&settings_state);
+    });
+    app.add_action(&settings_action);
+
+    let alloc_state = state.clone();
+    let alloc_action = gtk4::gio::SimpleAction::new("manage-allocations", None);
+    alloc_action.connect_activate(move |_, _| {
+        show_allocation_manager(&alloc_state);
+    });
+    app.add_action(&alloc_action);
+    let settings_menu = gtk4::gio::Menu::new();
+    settings_menu.append(Some("Settings"), Some("app.settings"));
+    settings_menu.append(Some("Manage Allocations"), Some("app.manage-allocations"));
+    menu_bar.append(&make_menu_button("Settings", &settings_menu));
 
     // Help menu.
     let help_state = state.clone();
-    let help_popover = make_popover(vec![(
-        "About",
-        Box::new(move || {
-            show_about_dialog(&help_state);
-        }),
-    )]);
-    menu_bar.append(&make_menu("Help", &help_popover));
+    let about_action = gtk4::gio::SimpleAction::new("about", None);
+    about_action.connect_activate(move |_, _| {
+        show_about_dialog(&help_state);
+    });
+    app.add_action(&about_action);
+    let help_menu = gtk4::gio::Menu::new();
+    help_menu.append(Some("About"), Some("app.about"));
+    menu_bar.append(&make_menu_button("Help", &help_menu));
 
     // Pause/Resume toggle button (visible next to menu bar).
     box_.append(&pause_btn);
