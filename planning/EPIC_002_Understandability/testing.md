@@ -171,4 +171,3 @@ Each row is a story from `stories.md`. For each acceptance criterion (AC), the m
 
 - Automated UI testing on Windows/macOS.
 - "Test my disk speed" benchmark (see `planning/TODO.md`) — no tests until feature is implemented.
-- Real-time process kill safety beyond confirmation dialog (Epic 1).

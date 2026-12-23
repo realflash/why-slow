@@ -82,7 +82,6 @@ The disk rate is **not** user-configurable in the settings dialogue.
 - Warning text in bold inside the tile when alerted.
 - No "Refreshed" status label at the bottom.
 - Pause/Resume button visible (top-level).
-- "End Top Process" button visible when a top user process exists (from Epic 1).
 
 **Drill-down view (one expanded pie):**
 - One pie chart occupies the whole application space.
@@ -122,7 +121,7 @@ When a resource chart is alerted:
 
 ### US-001: CPU busy scenarios
 - Moving average smooths CPU values; red highlight when aggregate smoothed CPU crosses threshold.
-- Single-app-pinned-core flagged via top-process tracking (Epic 1 "End Top Process" + description).
+- Single-app-pinned-core flagged via per-app segment tracking and description.
 
 ### US-002: Memory busy scenarios
 - Memory used = MemTotal − MemAvailable (kernel accounting; cached/buffer counts as spare).

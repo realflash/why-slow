@@ -103,4 +103,3 @@
 ## Non-goals for v1
 - Automated UI testing on Windows/macOS (GTK backends there are less mature for headless testing; rely on unit + integration + manual QA).
 - Storage space monitoring (explicitly out of scope per stories.md).
-- Real-time process kill safety guarantees beyond a confirmation dialog.

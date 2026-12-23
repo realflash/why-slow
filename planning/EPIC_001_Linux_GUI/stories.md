@@ -7,7 +7,6 @@
 - The app uses GTK as its GUI framework, which is available on virtually all Linux desktop distributions.
 - The app window opens focused and front-most so the user can see it even when struggling to use the system.
 - The app displays a clear, plain-language summary of which processes are using the most CPU, memory, and disk.
-- The app includes a simple button to end or pause the top resource-consuming process, with a confirmation dialog.
 - The app does not itself consume significant CPU or memory while running.
 
 ## US-002 As a non-technical user, I want to see resource usage as three side-by-side pie charts titled "Processor", "Memory", and "Storage" so I can quickly tell what is consuming my resources without scrolling through long lists.

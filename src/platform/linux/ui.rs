@@ -1,14 +1,10 @@
 use crate::core::db::DefinitionsDb;
 use crate::core::model::{
-    warning_message, AlertState, PieChartData, ProcessCategory, Settings, Smoother, TopProcessInfo,
+    warning_message, AlertState, PieChartData, ProcessCategory, Settings, Smoother,
 };
 use crate::platform::linux::proc::ProcessScanner;
 use gdk4 as gdk;
-use gtk4::{
-    prelude::*, Application, ApplicationWindow, ButtonsType, DrawingArea, GestureClick,
-    MessageDialog, MessageType, ResponseType,
-};
-use libc;
+use gtk4::{prelude::*, Application, ApplicationWindow, DrawingArea, GestureClick};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -21,7 +17,6 @@ pub struct AppState {
     pub os: String,
     pub right_click_target: Rc<RefCell<Option<(String, String, String)>>>,
     pub segment_identities: Rc<RefCell<HashMap<(String, String), String>>>,
-    pub top_process: Rc<RefCell<Option<TopProcessInfo>>>,
     pub smoothers: Rc<RefCell<HashMap<String, Smoother>>>,
     /// Which chart is expanded in drilldown view (None = three-pie view).
     pub drilldown_target: Rc<RefCell<Option<String>>>,
@@ -228,26 +223,6 @@ fn build_ui(app: &Application, state: Rc<RefCell<AppState>>) {
 
     // Pause/Resume toggle button: placed centre-bottom of the window.
     // (Appended to `outer` after the content box, below.)
-
-    let end_btn = gtk4::Button::with_label("End Top Process");
-    end_btn.set_halign(gtk4::Align::Start);
-    end_btn.set_sensitive(false);
-    let end_state = state.clone();
-    end_btn.connect_clicked(move |_| {
-        show_end_process_confirmation(&end_state);
-    });
-    box_.append(&end_btn);
-
-    // Store end button ref so rebuild_charts can enable/disable it.
-    let end_btn_clone = end_btn.clone();
-    let end_state_cb = state.clone();
-    glib::timeout_add_seconds_local(2, move || {
-        let state = end_state_cb.borrow();
-        let has_top = state.top_process.borrow().is_some();
-        drop(state);
-        end_btn_clone.set_sensitive(has_top);
-        glib::ControlFlow::Continue
-    });
 
     let charts_box = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Horizontal)
@@ -597,28 +572,6 @@ fn rebuild_charts(state: &mut AppState) {
     // Per stories.md, every user app is its own segment. Order by CPU so the
     // heaviest apps are drawn first; the pie itself is order-independent.
     user_apps.sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
-
-    // Identify the single top user process (by CPU) so it can be ended.
-    let mut top_process: Option<TopProcessInfo> = None;
-    for proc in &processes {
-        if categorize(proc, &allocations, &state.os) != ProcessCategory::User {
-            continue;
-        }
-        let candidate = TopProcessInfo {
-            pid: proc.pid,
-            name: app_label(&proc.binary_path),
-            binary_path: proc.binary_path.clone(),
-            cpu_percent: proc.cpu_percent,
-            rss_kb: proc.rss_kb,
-        };
-        let replace = top_process
-            .as_ref()
-            .map_or(true, |cur| proc.cpu_percent > cur.cpu_percent);
-        if replace {
-            top_process = Some(candidate);
-        }
-    }
-    *state.top_process.borrow_mut() = top_process;
 
     // Record segment -> launch_identity mapping for context menu hit-testing.
     for (li, name, _, _, _) in &user_apps {
@@ -1004,48 +957,6 @@ fn draw_placeholder(cr: &cairo::Context, width: f64, height: f64, title: &str) {
 
 /// Determine which pie segment (if any) is under the given screen coordinates.
 /// Returns the segment name if a segment is under the position.
-
-/// Show a confirmation dialog to end the top resource-consuming process.
-/// On confirmation, sends SIGTERM to the process's pid.
-fn show_end_process_confirmation(state: &Rc<RefCell<AppState>>) {
-    let info = state.borrow().top_process.borrow().clone();
-    let Some(info) = info else {
-        return;
-    };
-
-    let dialog = MessageDialog::builder()
-        .modal(true)
-        .destroy_with_parent(true)
-        .message_type(MessageType::Question)
-        .buttons(ButtonsType::Cancel)
-        .text(&format!(
-            "End process \"{}\" (PID {})?",
-            info.name, info.pid
-        ))
-        .secondary_text(&format!(
-            "This will send a termination signal to \"{}\" (PID {}). Any unsaved work may be lost.",
-            info.name, info.pid
-        ))
-        .build();
-    dialog.add_button("End Process", ResponseType::Apply);
-    dialog.add_button("Cancel", ResponseType::Cancel);
-
-    let state_kill = state.clone();
-    let pid = info.pid;
-    dialog.connect_response(move |dlg, response| {
-        if response == ResponseType::Apply {
-            unsafe {
-                libc::kill(pid, libc::SIGTERM);
-            }
-            let mut state = state_kill.borrow_mut();
-            *state.top_process.borrow_mut() = None;
-            rebuild_charts(&mut *state);
-        }
-        dlg.close();
-    });
-
-    dialog.present();
-}
 
 /// Show an about dialog with app information.
 fn show_about_dialog(_state: &Rc<RefCell<AppState>>) {
