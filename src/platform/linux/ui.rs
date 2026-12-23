@@ -357,7 +357,7 @@ fn build_ui(app: &Application, state: Rc<RefCell<AppState>>) {
         mem_area.queue_draw();
         stor_area.queue_draw();
 
-        // Toggle pink alert-tile CSS class on each chart column.
+        // Toggle pink alert-tile CSS class on each chart's segment-area tile.
         let state_guard = state_r.borrow();
         let charts = state_guard.charts.borrow();
         for (col, chart) in [
@@ -365,10 +365,11 @@ fn build_ui(app: &Application, state: Rc<RefCell<AppState>>) {
             (&memory_col, &charts[1]),
             (&storage_col, &charts[2]),
         ] {
+            let tile = tile_of(col);
             if chart.alert_state.is_busy() {
-                col.add_css_class("alert-tile");
+                tile.add_css_class("alert-tile");
             } else {
-                col.remove_css_class("alert-tile");
+                tile.remove_css_class("alert-tile");
             }
         }
         drop(charts);
@@ -379,7 +380,7 @@ fn build_ui(app: &Application, state: Rc<RefCell<AppState>>) {
 }
 
 fn drawing_area_of(column: &gtk4::Box) -> DrawingArea {
-    column
+    tile_of(column)
         .last_child()
         .unwrap()
         .clone()
@@ -444,6 +445,17 @@ fn make_chart_column(title: &str, description: &str, state: Rc<RefCell<AppState>
         .build();
     desc_label.set_opacity(0.7);
 
+    // The tile is the segment area below the title/description. It gets the
+    // pink alert background when the chart is busy, and sits clear of the
+    // title with its own top padding.
+    let tile = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .margin_top(8)
+        .hexpand(true)
+        .vexpand(true)
+        .build();
+    tile.append(&area);
+
     let column = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
         .spacing(4)
@@ -452,8 +464,18 @@ fn make_chart_column(title: &str, description: &str, state: Rc<RefCell<AppState>
         .build();
     column.append(&title_label);
     column.append(&desc_label);
-    column.append(&area);
+    column.append(&tile);
     column
+}
+
+/// The alert tile (segment-area box) inside a chart column.
+fn tile_of(column: &gtk4::Box) -> gtk4::Box {
+    column
+        .last_child()
+        .unwrap()
+        .clone()
+        .downcast::<gtk4::Box>()
+        .unwrap()
 }
 
 fn make_warn_label(title: &str, state: Rc<RefCell<AppState>>) -> gtk4::Label {
