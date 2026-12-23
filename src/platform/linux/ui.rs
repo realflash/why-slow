@@ -130,7 +130,6 @@ fn build_ui(app: &Application, state: Rc<RefCell<AppState>>) {
     pause_btn.set_child(Some(&pause_content));
     let pause_icon_for_menu = pause_icon.clone();
     let pause_label_for_menu = pause_label.clone();
-    let pause_btn_clone = pause_btn.clone();
     let pause_icon_clone = pause_icon.clone();
     let pause_label_clone = pause_label.clone();
     pause_btn.connect_clicked(move |_| {
@@ -270,21 +269,16 @@ fn build_ui(app: &Application, state: Rc<RefCell<AppState>>) {
     close_drill_btn.set_visible(false);
     box_.append(&close_drill_btn);
 
-    let warn_box = gtk4::Box::builder()
-        .orientation(gtk4::Orientation::Horizontal)
-        .spacing(12)
-        .margin_top(6)
-        .build();
     let state_wp = state.clone();
     let warn_processor = make_warn_label("Processor", state_wp);
     let state_wm = state.clone();
     let warn_memory = make_warn_label("Memory", state_wm);
     let state_ws = state.clone();
     let warn_storage = make_warn_label("Storage", state_ws);
-    warn_box.append(&warn_processor);
-    warn_box.append(&warn_memory);
-    warn_box.append(&warn_storage);
-    box_.append(&warn_box);
+    // Each warning sits centred inside the bottom of its own chart tile.
+    processor.append(&warn_processor);
+    memory.append(&warn_memory);
+    storage.append(&warn_storage);
 
     outer.append(&box_);
     outer.append(&pause_btn);
@@ -380,12 +374,14 @@ fn build_ui(app: &Application, state: Rc<RefCell<AppState>>) {
 }
 
 fn drawing_area_of(column: &gtk4::Box) -> DrawingArea {
-    column
-        .last_child()
-        .unwrap()
-        .clone()
-        .downcast::<DrawingArea>()
-        .unwrap()
+    let mut child = column.first_child();
+    while let Some(w) = child {
+        if let Ok(area) = w.clone().downcast::<DrawingArea>() {
+            return area;
+        }
+        child = w.next_sibling();
+    }
+    panic!("chart column has no DrawingArea child");
 }
 
 fn make_chart_column(title: &str, description: &str, state: Rc<RefCell<AppState>>) -> gtk4::Box {
