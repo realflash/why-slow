@@ -83,13 +83,13 @@ fn build_ui(app: &Application, state: Rc<RefCell<AppState>>) {
         .margin_end(12)
         .build();
 
-    let header = gtk4::Label::builder().halign(gtk4::Align::Start).build();
+    let header = gtk4::Label::builder().halign(gtk4::Align::Center).build();
     header.set_markup("<span size=\"x-large\" weight=\"bold\">Why Slow</span>");
     box_.append(&header);
 
     let subtitle = gtk4::Label::builder()
         .label("Where are your compute resources going?")
-        .halign(gtk4::Align::Start)
+        .halign(gtk4::Align::Center)
         .margin_bottom(8)
         .build();
     box_.append(&subtitle);
@@ -153,6 +153,7 @@ fn build_ui(app: &Application, state: Rc<RefCell<AppState>>) {
         mb.set_popover(Some(&popover));
         mb.set_has_frame(false);
         mb.add_css_class("menubar-item");
+        hide_menu_button_arrow(&mb);
         mb
     };
 
@@ -373,8 +374,25 @@ fn build_ui(app: &Application, state: Rc<RefCell<AppState>>) {
     });
 }
 
-fn drawing_area_of(column: &gtk4::Box) -> DrawingArea {
-    let mut child = column.first_child();
+/// Hide the built-in dropdown arrow of a MenuButton so the item's left and
+/// right padding are balanced (GTK's internal GtkBuiltinIcon is 16px wide and
+/// cannot be shrunk via CSS alone).
+fn hide_menu_button_arrow(mb: &gtk4::MenuButton) {
+    fn walk(w: &gtk4::Widget) {
+        if w.type_().name() == "GtkBuiltinIcon" {
+            w.set_visible(false);
+        }
+        let mut child = w.first_child();
+        while let Some(c) = child {
+            walk(&c);
+            child = c.next_sibling();
+        }
+    }
+    let w: &gtk4::Widget = mb.upcast_ref();
+    walk(w);
+}
+
+fn drawing_area_of(column: &gtk4::Box) -> DrawingArea {    let mut child = column.first_child();
     while let Some(w) = child {
         if let Ok(area) = w.clone().downcast::<DrawingArea>() {
             return area;
