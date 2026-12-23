@@ -88,6 +88,20 @@ sudo apt-get install -y xvfb imagemagick python3-dogtail ydotool
 
 `python3-dogtail` is the primary driver; `ydotool` is the fallback if dogtail cannot reach GTK4's accessibility tree.
 
+Run the headless UI/E2E tests with:
+
+```bash
+make ui-test
+```
+
+The harness (`tests/ui/`) starts Xvfb and a window manager if needed, reads the
+GTK4 widget tree through AT-SPI/pyatspi, captures screenshots with ImageMagick
+`import`, and synthesises pointer clicks for cairo-drawn pie surfaces and
+MenuButtons via XTest (`libxtst`, installed with X11). It also runs as the final
+step of `make all`. Note: the harness uses the existing desktop session bus
+(`DBUS_SESSION_BUS_ADDRESS`); a fresh `dbus-run-session` was found to prevent
+GtkApplication activation in this environment.
+
 ## Supported operating systems
 
 ### Linux
