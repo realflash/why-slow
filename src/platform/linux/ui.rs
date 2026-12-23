@@ -53,7 +53,14 @@ fn build_ui(app: &Application, state: Rc<RefCell<AppState>>) {
     // CSS for alert tiles: pink background when a resource chart is busy.
     let css = gtk4::CssProvider::new();
     css.load_from_data(
-        ".alert-tile { background-color: rgba(1.0, 0.85, 0.85, 0.6); border-radius: 6px; }",
+        ".alert-tile { background-color: rgba(1.0, 0.85, 0.85, 0.6); border-radius: 6px; }\n\
+         .menubar { background: transparent; padding: 0; margin: 0; }\n\
+         button.menubar-item, menubutton.menubar-item { padding: 2px 8px; margin: 0; border: none; background: none; box-shadow: none; min-height: 0; min-width: 0; }\n\
+         menubutton.menubar-item:hover { background: #cde; }\n\
+         menubutton.menubar-item arrow { -gtk-icon-source: none; opacity: 0; min-width: 0; min-height: 0; padding: 0; margin: 0; }\n\
+         menubutton.menubar-item image.arrow, menubutton.menubar-item .arrow { -gtk-icon-source: none; opacity: 0; min-width: 0; min-height: 0; padding: 0; margin: 0; }\n\
+         menubutton.menubar-item > box { padding: 0; margin: 0; }\n\
+         menubutton.menubar-item button { border: none; background: none; box-shadow: none; padding: 2px 8px; margin: 0; min-height: 0; min-width: 0; }",
     );
     gtk4::StyleContext::add_provider_for_display(
         &gdk::Display::default().expect("display"),
@@ -90,6 +97,7 @@ fn build_ui(app: &Application, state: Rc<RefCell<AppState>>) {
         .halign(gtk4::Align::Start)
         .margin_bottom(6)
         .build();
+    menu_bar.add_css_class("menubar");
     box_.append(&menu_bar);
 
     // Pause/Resume toggle button (created now so menu items can update its label).
@@ -111,6 +119,8 @@ fn build_ui(app: &Application, state: Rc<RefCell<AppState>>) {
         let mb = gtk4::MenuButton::new();
         mb.set_label(label);
         mb.set_popover(Some(&popover));
+        mb.set_has_frame(false);
+        mb.add_css_class("menubar-item");
         mb
     };
 
