@@ -312,7 +312,7 @@ fn build_ui(app: &Application, state: Rc<RefCell<AppState>>) {
 
     glib::timeout_add_seconds_local(2, move || {
         let mut state = state_r.borrow_mut();
-        if !*state.paused.borrow() {
+        if should_collect_sample(*state.paused.borrow()) {
             rebuild_charts(&mut state);
             {
                 let charts = state.charts.borrow();
@@ -593,6 +593,17 @@ fn update_warn(label: &gtk4::Label, chart: &PieChartData) {
         Some(m) => label.set_markup(&m),
         None => label.set_label(""),
     }
+}
+
+/// Whether the periodic refresh should collect a new sample (US-009: when
+/// paused, no new /proc samples are collected and the last average is frozen).
+pub fn should_collect_sample(paused: bool) -> bool {
+    !paused
+}
+
+/// Toggle the pause flag and return the new paused state (US-009).
+pub fn toggled_pause(paused: bool) -> bool {
+    !paused
 }
 
 /// Toggle the drilldown target: clicking the currently expanded chart (or
@@ -2045,5 +2056,19 @@ mod tests {
         let chart = proc_chart_for_hit_test();
         let sum: f64 = chart.segments.iter().map(|s| s.cpu_percent).sum();
         assert!((sum / chart.total - 0.6).abs() < 1e-9);
+    }
+
+    // --- US-009: pause/resume ---
+
+    #[test]
+    fn paused_skips_sample_collection() {
+        assert!(should_collect_sample(false)); // running → collect samples
+        assert!(!should_collect_sample(true)); // paused → skip collection
+    }
+
+    #[test]
+    fn toggled_pause_flips_state() {
+        assert!(toggled_pause(false));
+        assert!(!toggled_pause(true));
     }
 }
