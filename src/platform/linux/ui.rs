@@ -68,6 +68,15 @@ fn build_ui(app: &Application, state: Rc<RefCell<AppState>>) {
         gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
     );
 
+    let outer = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .spacing(0)
+        .margin_top(0)
+        .margin_bottom(0)
+        .margin_start(0)
+        .margin_end(0)
+        .build();
+
     let box_ = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
         .spacing(12)
@@ -91,14 +100,18 @@ fn build_ui(app: &Application, state: Rc<RefCell<AppState>>) {
     // Traditional menu bar built from Gio.MenuModel menus: each top-level
     // menu is a MenuButton whose popover is a PopoverMenu backed by a
     // gio::Menu, with items bound to app-level actions.
+    // Sits at the very top of the window (0px from the top edge).
     let menu_bar = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Horizontal)
         .spacing(0)
-        .halign(gtk4::Align::Start)
-        .margin_bottom(6)
+        .halign(gtk4::Align::Fill)
+        .margin_top(0)
+        .margin_bottom(0)
+        .margin_start(0)
+        .margin_end(0)
         .build();
     menu_bar.add_css_class("menubar");
-    box_.append(&menu_bar);
+    outer.append(&menu_bar);
 
     // Pause/Resume toggle button (created now so menu items can update its label).
     let pause_state = state.clone();
@@ -266,7 +279,8 @@ fn build_ui(app: &Application, state: Rc<RefCell<AppState>>) {
     warn_box.append(&warn_storage);
     box_.append(&warn_box);
 
-    window.set_child(Some(&box_));
+    outer.append(&box_);
+    window.set_child(Some(&outer));
     window.present();
 
     let state_r = state.clone();
