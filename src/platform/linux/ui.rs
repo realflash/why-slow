@@ -50,7 +50,7 @@ fn build_ui(app: &Application, state: Rc<RefCell<AppState>>) {
     css.load_from_data(
         ".alert-tile { background-color: rgba(255, 217, 217, 0.6); border-radius: 6px; }\n\
          .chart-tile { padding-top: 8px; }\n\
-         .menubar { background: transparent; padding: 0; margin: 0; }\n\
+         .menubar { background-color: rgba(0, 0, 0, 0.06); padding: 0; margin: 0; }\n\
          button.menubar-item, menubutton.menubar-item { padding: 2px 8px; margin: 0; border: none; background: none; box-shadow: none; min-height: 0; min-width: 0; }\n\
          menubutton.menubar-item:hover { background: #cde; }\n\
          menubutton.menubar-item arrow { -gtk-icon-source: none; opacity: 0; min-width: 0; min-height: 0; padding: 0; margin: 0; }\n\
