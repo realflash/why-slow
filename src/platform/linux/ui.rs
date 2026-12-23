@@ -494,15 +494,17 @@ fn make_chart_column(title: &str, description: &str, state: Rc<RefCell<AppState>
                 }
             }
             // Clicking empty space / non-app segment returns to the main view.
-            *state.drilldown_target.borrow_mut() = toggle_drilldown(
+            let new_target = toggle_drilldown(
                 state.drilldown_target.borrow().clone().as_deref(),
                 &click_title,
             );
+            *state.drilldown_target.borrow_mut() = new_target;
         } else {
-            *state.drilldown_target.borrow_mut() = toggle_drilldown(
+            let new_target = toggle_drilldown(
                 state.drilldown_target.borrow().clone().as_deref(),
                 &click_title,
             );
+            *state.drilldown_target.borrow_mut() = new_target;
         }
     });
     area.add_controller(click);

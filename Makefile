@@ -1,9 +1,9 @@
 export PATH := $(HOME)/.cargo/bin:$(PATH)
 
-.PHONY: all clean build test clippy fmt
+.PHONY: all clean build test clippy fmt ui-test
 
 # Default target: full clean build + all tests
-all: clean build test clippy fmt
+all: clean build test clippy fmt ui-test
 
 # Remove all build artifacts
 clean:
@@ -27,3 +27,8 @@ clippy:
 # Check formatting
 fmt:
 	cargo fmt --check
+
+# Headless GTK UI/E2E tests (Xvfb + AT-SPI/pyatspi + ImageMagick import).
+# Requires: xvfb, python3-dogtail (pyatspi), imagemagick, libxtst, a window manager.
+ui-test: build
+	python3 tests/ui/test_epic2_ui.py

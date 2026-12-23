@@ -1,0 +1,358 @@
+"""EPIC 2 UI/E2E tests (headless GTK, AT-SPI + Xvfb + screenshots).
+
+Run: python3 tests/ui/test_epic2_ui.py  (or `make ui-test`)
+Requires the documented tooling: see README.md "End-to-end test tooling".
+
+Assertions follow planning/EPIC_002_Understandability/testing.md (UI/E2E rows).
+"""
+
+import os
+import sys
+import time
+import unittest
+
+sys.path.insert(0, os.path.dirname(__file__))
+import ui_harness as h  # noqa: E402
+
+from PIL import Image  # noqa: E402
+
+
+class UiTestCase(unittest.TestCase):
+    """Base: fresh app per test, cleaned up afterwards."""
+
+    def setUp(self):
+        h.ensure_display()
+        self.app_proc = h.AppProcess().start()
+        self.app, self.frame = h.wait_for_window_presented(timeout=20)
+        self.assertIsNotNone(self.app, "why-slow window did not appear via AT-SPI")
+        self._wait_for_charts()
+
+    def _wait_for_charts(self):
+        # Wait for the first 2s refresh tick: charts replace "Looking...".
+        deadline = time.time() + 10
+        while time.time() < deadline:
+            names = h.collect_texts(self.app)
+            if "Processor" in names and "Memory" in names and "Storage" in names:
+                return
+            time.sleep(0.15)
+        self.fail("pie charts did not appear after the first refresh")
+
+    def tearDown(self):
+        if getattr(self, "app_proc", None) is not None:
+            self.app_proc.stop()
+        # Let the AT-SPI tree settle before the next test.
+        time.sleep(0.3)
+
+    def texts(self):
+        return h.collect_texts(self.app)
+
+    def _menubar_nodes(self):
+        """The four top-level menu push buttons in the menubar."""
+        panel = self.frame.getChildAtIndex(0)  # outer box
+        menubar = panel.getChildAtIndex(0)
+        out = {}
+        for i in range(menubar.childCount):
+            c = menubar.getChildAtIndex(i)
+            if c.name:
+                out[c.name] = c
+        return out, menubar
+
+
+class TestMenuBar(UiTestCase):
+    """US-005: traditional menu bar."""
+
+    def test_menu_bar_has_top_level_menus(self):
+        names = self.texts()
+        for menu in ("File", "View", "Settings", "Help"):
+            self.assertIn(menu, names, f"menu bar missing {menu}")
+
+    def test_no_standalone_settings_button(self):
+        # The menubar has exactly File/View/Settings/Help top-level menus.
+        menus, menubar = self._menubar_nodes()
+        for menu in ("File", "View", "Settings", "Help"):
+            self.assertIn(menu, menus, f"menu bar missing {menu}")
+        # No standalone Settings button outside the menubar subtree.
+        def walk_within(node, inside_menu):
+            found = []
+            try:
+                nm = node.name
+                role = node.getRoleName()
+            except Exception:
+                return found
+            if nm == "Settings" and role == "push button" and not inside_menu:
+                found.append(node)
+            for i in range(getattr(node, "childCount", 0)):
+                try:
+                    child = node.getChildAtIndex(i)
+                except Exception:
+                    continue
+                found.extend(walk_within(child, inside_menu or node == menubar))
+            return found
+        outside = walk_within(self.frame, False)
+        self.assertEqual(outside, [], "Standalone Settings button exists outside the menu bar")
+        # Menu-only entries are not standalone top-level buttons.
+        names = self.texts()
+        self.assertNotIn("Manage Allocations", names)
+        self.assertNotIn("About", names)
+
+    def test_no_refreshed_status_label(self):
+        # US-006: no "Refreshed" status label at startup.
+        self.assertFalse(any("Refreshed" in t for t in self.texts()))
+
+    def test_file_menu_opens_with_quit(self):
+        wx, wy, _, _, _ = h.window_geometry()
+
+        def popover_open():
+            shot = h.screenshot()
+            im = Image.open(shot).convert("RGB")
+            white = sum(
+                1
+                for y in range(wy + 40, wy + 130)
+                for x in range(wx + 5, wx + 90)
+                if im.getpixel((x, y)) == (255, 255, 255)
+            )
+            os.remove(shot)
+            return white
+
+        # The first click may only focus the window under the WM.
+        h.click_screen(wx + 25, wy + 13)
+        time.sleep(0.5)
+        white = popover_open()
+        if white <= 200:
+            h.click_screen(wx + 25, wy + 13)
+            time.sleep(0.5)
+            white = popover_open()
+        self.assertGreater(white, 200, "File menu popover did not open")
+
+
+class TestLookingState(UiTestCase):
+    """US-006: startup Looking... state."""
+
+    def test_looking_then_pies(self):
+        # Looking... is shown before the first moving-average sample; it is
+        # replaced by the charts once the first refresh completes.
+        # Poll quickly on a fresh instance.
+        self.app_proc.stop()
+        proc = h.AppProcess().start()
+        try:
+            saw_looking = False
+            deadline = time.time() + 10
+            while time.time() < deadline:
+                app = h.find_app(timeout=0.3)
+                if app is not None:
+                    if "Looking..." in h.collect_texts(app):
+                        saw_looking = True
+                        break
+                time.sleep(0.05)
+            self.assertTrue(saw_looking, "Looking... was not shown at startup")
+            # Wait for the first 2s refresh tick.
+            time.sleep(3.0)
+            app = h.find_app(timeout=2)
+            self.assertIsNotNone(app)
+            texts = h.collect_texts(app)
+            self.assertNotIn("Looking...", texts, "Looking... persisted after first sample")
+            self.assertIn("Processor", texts)
+            self.assertIn("Memory", texts)
+            self.assertIn("Storage", texts)
+        finally:
+            proc.stop()
+
+
+class TestDescriptions(UiTestCase):
+    """US-007: plain-language labels under each pie title."""
+
+    def test_descriptions_present(self):
+        names = self.texts()
+        self.assertIn("Does the work your applications request. Apps share processors.", names)
+        self.assertIn("Working memory in use. Apps share memory.", names)
+        self.assertIn(
+            "How busy your storage devices are saving and loading data. Apps share storage device(s).",
+            names,
+        )
+
+
+class TestPause(UiTestCase):
+    """US-009: Pause/Resume button."""
+
+    def test_pause_toggles_label(self):
+        btn = h.wait_for_node(self.app, "Pause", role="button", timeout=5)
+        self.assertIsNotNone(btn)
+        h.press(btn)
+        self.assertIsNotNone(h.wait_for_node(self.app, "Resume", timeout=3))
+        btn = h.wait_for_node(self.app, "Resume", role="button", timeout=2)
+        h.press(btn)
+        self.assertIsNotNone(h.wait_for_node(self.app, "Pause", timeout=3))
+
+
+class TestAlertTile(UiTestCase):
+    """US-011: pink alert tile, bold specific warning text."""
+
+    def test_alert_pink_tile_and_warning(self):
+        # Force Memory to alert by setting a low threshold in the settings DB.
+        backup = h.backup_settings_db()
+        try:
+            self.app_proc.stop()
+            h.set_setting("mem_threshold_percent", "1")
+            proc = h.AppProcess().start()
+            try:
+                app, _ = h.wait_for_window_presented(timeout=20)
+                self.assertIsNotNone(app)
+                # Wait for the first refresh tick + evaluation.
+                time.sleep(4.0)
+                texts = h.collect_texts(app)
+                warned = any("Working memory is fully used" in t for t in texts)
+                self.assertTrue(warned, "generic Memory warning text missing")
+                # Pink tile: screenshot the window and check the Memory column.
+                shot = h.screenshot()
+                im = Image.open(shot).convert("RGB")
+                wx, wy, ww, wd, _ = h.window_geometry()
+                # Memory column is the middle third of the charts area.
+                x0 = wx + ww // 3 + 20
+                x1 = wx + 2 * ww // 3 - 20
+                y0, y1 = wy + 180, wy + wd - 150
+                pink = sum(
+                    1
+                    for y in range(y0, y1, 4)
+                    for x in range(x0, x1, 4)
+                    if im.getpixel((x, y))[0] > 240
+                    and im.getpixel((x, y))[0] - im.getpixel((x, y))[1] > 5
+                )
+                total = ((x1 - x0) // 4) * ((y1 - y0) // 4)
+                os.remove(shot)
+                self.assertGreater(pink, total * 0.15, "Memory alert tile is not pink")
+            finally:
+                proc.stop()
+        finally:
+            h.restore_settings_db(backup)
+            # Detect and warn if a fresh settings DB grew where none existed.
+            if backup is None and os.path.exists(h.DB_PATH):
+                os.remove(h.DB_PATH)
+
+
+def _colored_pixels_in_window(shot, wx, wy, ww, wd):
+    """Return candidate (x, y) screen coords on saturated pie-colour pixels."""
+    im = Image.open(shot).convert("RGB")
+    out = []
+    for y in range(wy + 80, wy + wd - 80, 6):
+        for x in range(wx + 20, wx + ww - 20, 6):
+            r, g, b = im.getpixel((x, y))
+            # Saturated colours (not grey/white/pink-tile/pastel): the pie
+            # palette has strong channel separation.
+            mx, mn = max(r, g, b), min(r, g, b)
+            if mx - mn > 80 and mx > 120:
+                out.append((x, y, r, g, b))
+    return out
+
+
+class TestDrilldownAndProperties(UiTestCase):
+    """US-008 drilldown + US-010 Application properties window."""
+
+    def _drilldown_memory(self):
+        wx, wy, ww, wd, _ = h.window_geometry()
+        # Memory pie centre ≈ middle third; click centre toggles drilldown.
+        h.click_screen(wx + ww // 2, wy + wd // 2 - 10)
+        time.sleep(0.7)
+        return h.wait_for_node(self.app, "Return to all charts", timeout=3)
+
+    def test_click_expands_pie_and_return_restores(self):
+        ret = self._drilldown_memory()
+        self.assertIsNotNone(ret, "clicking a pie did not enter drilldown")
+        # The close control returns to the three-pie view; view visibility is
+        # applied on the next 2s refresh tick.
+        h.press(ret)
+        deadline = time.time() + 4
+        while time.time() < deadline:
+            if h.wait_for_node(self.app, "Return to all charts", timeout=0.5) is None:
+                break
+        self.assertIsNone(h.wait_for_node(self.app, "Return to all charts", timeout=1))
+        # All three chart titles visible again in the main view.
+        names = self.texts()
+        for t in ("Processor", "Memory", "Storage"):
+            self.assertIn(t, names)
+
+    def test_segment_click_opens_properties_dialog(self):
+        ret = self._drilldown_memory()
+        self.assertIsNotNone(ret, "drilldown did not activate")
+        wx, wy, ww, wd, _ = h.window_geometry()
+        opened = False
+        tried = set()
+        cx, cy = wx + ww // 2, wy + wd // 2 - 10
+        for _attempt in range(60):
+            if h.find_node(self.app, name="Display name:", timeout=0.3) is not None:
+                opened = True
+                break
+            # Ensure drilldown (re-enter if a click fell on a System segment and
+            # returned to the main view).
+            if h.wait_for_node(self.app, "Return to all charts", timeout=0.2) is None:
+                h.click_screen(cx, cy)
+                time.sleep(0.6)
+                continue
+            shot = h.screenshot()
+            candidates = _colored_pixels_in_window(shot, wx, wy, ww, wd)
+            os.remove(shot)
+            candidates = [c for c in candidates if (c[0], c[1]) not in tried]
+            if not candidates:
+                break
+            # System and Background segments sit at the top of the pie (palette
+            # index order); user-application segments are lower. Prefer the
+            # bottom half and spread attempts over distinct angles so we hit a
+            # user-app wedge that has a launch_identity.
+            lower = [c for c in candidates if c[1] > cy + 20]
+            pool = lower if lower else candidates
+            # Compute angle bucket to prefer diversity; pick the candidate with
+            # the least-tried angle bucket.
+            import math
+
+            def angle_bucket(c):
+                a = math.atan2(c[1] - cy, c[0] - cx)
+                return int(((a + math.pi) / (2 * math.pi)) * 24) % 24
+
+            buckets = {}
+            for c in pool:
+                buckets.setdefault(angle_bucket(c), []).append(c)
+            tried_buckets = {}
+            for tx, ty in tried:
+                tried_buckets[angle_bucket((tx, ty))] = tried_buckets.get(angle_bucket((tx, ty)), 0) + 1
+            bucket = min(buckets, key=lambda b: tried_buckets.get(b, 0))
+            cand = buckets[bucket][0]
+            x, y = cand[0], cand[1]
+            tried.add((x, y))
+            h.click_screen(x, y)
+            time.sleep(0.6)
+        self.assertTrue(opened, "clicking a pie segment did not open properties window")
+        # The properties window contains name/category/binary list + buttons.
+        texts = self._all_texts()
+        self.assertTrue(any("Application properties" in t or "Display name:" in t for t in texts))
+        self.assertIn("Category:", texts)
+        self.assertIn("Save", texts)
+        self.assertIn("Cancel", texts)
+        self.assertIn("Merge", " ".join(texts))
+
+    def _all_texts(self):
+        # Properties dialog is a separate window/application frame; gather
+        # names from every accessible app whose name mentions why-slow or
+        # from all windows in the why-slow app tree.
+        names = set()
+        try:
+            import pyatspi
+
+            desktop = pyatspi.Registry.getDesktop(0)
+            for i in range(desktop.childCount):
+                try:
+                    c = desktop.getChildAtIndex(i)
+                except Exception:
+                    continue
+                if c is not None and "why" in (c.name or "").lower():
+                    for n in h._walk(c):
+                        try:
+                            if n.name:
+                                names.add(n.name)
+                        except Exception:
+                            continue
+        except Exception:
+            pass
+        return names
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
