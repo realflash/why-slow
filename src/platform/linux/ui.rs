@@ -49,6 +49,7 @@ fn build_ui(app: &Application, state: Rc<RefCell<AppState>>) {
     let css = gtk4::CssProvider::new();
     css.load_from_data(
         ".alert-tile { background-color: rgba(255, 217, 217, 0.6); border-radius: 6px; }\n\
+         .chart-tile { padding-top: 8px; }\n\
          .menubar { background: transparent; padding: 0; margin: 0; }\n\
          button.menubar-item, menubutton.menubar-item { padding: 2px 8px; margin: 0; border: none; background: none; box-shadow: none; min-height: 0; min-width: 0; }\n\
          menubutton.menubar-item:hover { background: #cde; }\n\
@@ -357,7 +358,7 @@ fn build_ui(app: &Application, state: Rc<RefCell<AppState>>) {
         mem_area.queue_draw();
         stor_area.queue_draw();
 
-        // Toggle pink alert-tile CSS class on each chart's segment-area tile.
+        // Toggle pink alert-tile CSS class on each chart column (the tile).
         let state_guard = state_r.borrow();
         let charts = state_guard.charts.borrow();
         for (col, chart) in [
@@ -365,11 +366,10 @@ fn build_ui(app: &Application, state: Rc<RefCell<AppState>>) {
             (&memory_col, &charts[1]),
             (&storage_col, &charts[2]),
         ] {
-            let tile = tile_of(col);
             if chart.alert_state.is_busy() {
-                tile.add_css_class("alert-tile");
+                col.add_css_class("alert-tile");
             } else {
-                tile.remove_css_class("alert-tile");
+                col.remove_css_class("alert-tile");
             }
         }
         drop(charts);
@@ -380,7 +380,7 @@ fn build_ui(app: &Application, state: Rc<RefCell<AppState>>) {
 }
 
 fn drawing_area_of(column: &gtk4::Box) -> DrawingArea {
-    tile_of(column)
+    column
         .last_child()
         .unwrap()
         .clone()
@@ -445,37 +445,20 @@ fn make_chart_column(title: &str, description: &str, state: Rc<RefCell<AppState>
         .build();
     desc_label.set_opacity(0.7);
 
-    // The tile is the segment area below the title/description. It gets the
-    // pink alert background when the chart is busy, and sits clear of the
-    // title with its own top padding.
-    let tile = gtk4::Box::builder()
-        .orientation(gtk4::Orientation::Vertical)
-        .margin_top(8)
-        .hexpand(true)
-        .vexpand(true)
-        .build();
-    tile.append(&area);
-
+    // The highlight tile is the whole chart column (title + description +
+    // pie). The tile has top padding so the title isn't flush with the top
+    // edge of the pink highlight.
     let column = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
         .spacing(4)
         .hexpand(true)
         .vexpand(true)
         .build();
+    column.add_css_class("chart-tile");
     column.append(&title_label);
     column.append(&desc_label);
-    column.append(&tile);
+    column.append(&area);
     column
-}
-
-/// The alert tile (segment-area box) inside a chart column.
-fn tile_of(column: &gtk4::Box) -> gtk4::Box {
-    column
-        .last_child()
-        .unwrap()
-        .clone()
-        .downcast::<gtk4::Box>()
-        .unwrap()
 }
 
 fn make_warn_label(title: &str, state: Rc<RefCell<AppState>>) -> gtk4::Label {
