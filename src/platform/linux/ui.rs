@@ -457,6 +457,9 @@ fn make_chart_column(title: &str, description: &str, state: Rc<RefCell<AppState>
     let click_title = title_s.clone();
     let click_area = area.clone();
     let click = GestureClick::new();
+    // Button 0 = any button, so both left- and right-click drill down (US-008)
+    // and open the Application properties window (US-010).
+    click.set_button(0);
     click.connect_pressed(move |_gesture, _n_press, x, y| {
         let width = click_area.width() as f64;
         let height = click_area.height() as f64;

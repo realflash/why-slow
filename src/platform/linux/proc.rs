@@ -583,20 +583,39 @@ impl ThroughputTracker {
     }
 }
 
-/// Per-device saturation threshold: a fraction of the lower of the bus
-/// ceiling and observed sustained peak. Falls back to a conservative default
-/// when neither source is available.
+/// Conservative default saturation threshold for a rotational (HDD) device
+/// when no bus/peak information is available: 100 MB/s.
+pub const DEFAULT_HDD_SATURATION_BPS: u64 = 100_000_000;
+
+/// Per-device saturation threshold (US-012).
+///
+/// Solid-state devices: a fraction of the lower of the theoretical bus
+/// ceiling and the observed sustained peak.
+/// Rotational (HDD) devices: the bus ceiling (e.g. SATA 600 MB/s) is not
+/// achievable by a spinning disk, so it is ignored — the observed sustained
+/// peak is used, falling back to a conservative HDD default.
 pub fn device_saturation_threshold_bps(
     bus_ceiling_bps: Option<u64>,
     observed_peak_bps: Option<u64>,
+    rotational: Option<bool>,
 ) -> u64 {
-    let known: Vec<u64> = [bus_ceiling_bps, observed_peak_bps]
-        .into_iter()
-        .flatten()
-        .filter(|v| *v > 0)
-        .collect();
+    let rotational = rotational == Some(true);
+    let known: Vec<u64> = if rotational {
+        // For HDDs only the observed sustained peak is meaningful.
+        observed_peak_bps.into_iter().filter(|v| *v > 0).collect()
+    } else {
+        [bus_ceiling_bps, observed_peak_bps]
+            .into_iter()
+            .flatten()
+            .filter(|v| *v > 0)
+            .collect()
+    };
     if known.is_empty() {
-        return DEFAULT_DISK_SATURATION_BPS;
+        return if rotational {
+            DEFAULT_HDD_SATURATION_BPS
+        } else {
+            DEFAULT_DISK_SATURATION_BPS
+        };
     }
     let lower = *known.iter().min().unwrap();
     ((lower as f64) * DISK_SATURATION_FRACTION) as u64
@@ -634,7 +653,8 @@ pub fn compute_disk_saturation_threshold_bps_with(
         .map(|s| {
             let ceiling = bus_ceiling_bps(&s.device);
             let peak = observed_peaks.and_then(|m| m.get(&s.device).copied());
-            device_saturation_threshold_bps(ceiling, peak)
+            let rotational = is_rotational(&s.device);
+            device_saturation_threshold_bps(ceiling, peak, rotational)
         })
         .collect();
     combine_system_threshold(&per_device)
@@ -1026,30 +1046,49 @@ mod tests {
     fn device_threshold_uses_lower_of_ceiling_and_peak() {
         // Lower of 6.4 GB/s ceiling and 1 GB/s peak → 800 MB/s threshold.
         assert_eq!(
-            device_saturation_threshold_bps(Some(6_400_000_000), Some(1_000_000_000)),
+            device_saturation_threshold_bps(Some(6_400_000_000), Some(1_000_000_000), None),
             800_000_000
         );
         // Peak below ceiling → threshold from peak.
         assert_eq!(
-            device_saturation_threshold_bps(None, Some(500_000_000)),
+            device_saturation_threshold_bps(None, Some(500_000_000), None),
             400_000_000
         );
         // Ceiling below peak → threshold from ceiling.
         assert_eq!(
-            device_saturation_threshold_bps(Some(600_000_000), None),
+            device_saturation_threshold_bps(Some(600_000_000), None, Some(false)),
             480_000_000
+        );
+    }
+
+    #[test]
+    fn device_threshold_ignores_bus_ceiling_for_rotational_hdd() {
+        // A spinning disk cannot saturate a 600 MB/s SATA link: the bus ceiling
+        // is ignored, and the observed sustained peak governs.
+        assert_eq!(
+            device_saturation_threshold_bps(Some(600_000_000), Some(150_000_000), Some(true)),
+            120_000_000
+        );
+        // Rotational with no observed peak → conservative HDD default.
+        assert_eq!(
+            device_saturation_threshold_bps(Some(600_000_000), None, Some(true)),
+            DEFAULT_HDD_SATURATION_BPS
         );
     }
 
     #[test]
     fn device_threshold_falls_back_to_conservative_default() {
         assert_eq!(
-            device_saturation_threshold_bps(None, None),
+            device_saturation_threshold_bps(None, None, None),
             DEFAULT_DISK_SATURATION_BPS
         );
         assert_eq!(
-            device_saturation_threshold_bps(Some(0), Some(0)),
+            device_saturation_threshold_bps(Some(0), Some(0), Some(false)),
             DEFAULT_DISK_SATURATION_BPS
+        );
+        assert_eq!(
+            device_saturation_threshold_bps(None, None, Some(true)),
+            DEFAULT_HDD_SATURATION_BPS
         );
     }
 
