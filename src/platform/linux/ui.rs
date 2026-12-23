@@ -80,6 +80,7 @@ fn build_ui(app: &Application, state: Rc<RefCell<AppState>>) {
     let box_ = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
         .spacing(12)
+        .vexpand(true)
         .margin_top(12)
         .margin_bottom(12)
         .margin_start(12)
@@ -114,17 +115,40 @@ fn build_ui(app: &Application, state: Rc<RefCell<AppState>>) {
     outer.append(&menu_bar);
 
     // Pause/Resume toggle button (created now so menu items can update its label).
+    // Uses an icon + text label, and is placed centre-bottom of the window.
     let pause_state = state.clone();
-    let pause_btn = gtk4::Button::with_label("Pause");
-    pause_btn.set_halign(gtk4::Align::Start);
-    let pause_btn_for_menu = pause_btn.clone();
+    let pause_icon = gtk4::Image::from_icon_name("media-playback-pause-symbolic");
+    let pause_label = gtk4::Label::new(Some("Pause"));
+    let pause_content = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Horizontal)
+        .spacing(6)
+        .halign(gtk4::Align::Center)
+        .build();
+    pause_content.append(&pause_icon);
+    pause_content.append(&pause_label);
+    let pause_btn = gtk4::Button::builder()
+        .halign(gtk4::Align::Center)
+        .margin_top(6)
+        .margin_bottom(12)
+        .build();
+    pause_btn.set_child(Some(&pause_content));
+    let pause_icon_for_menu = pause_icon.clone();
+    let pause_label_for_menu = pause_label.clone();
     let pause_btn_clone = pause_btn.clone();
+    let pause_icon_clone = pause_icon.clone();
+    let pause_label_clone = pause_label.clone();
     pause_btn.connect_clicked(move |_| {
         let mut st = pause_state.borrow_mut();
         let currently_paused = *st.paused.borrow();
         *st.paused.borrow_mut() = !currently_paused;
         let new_label = if !currently_paused { "Resume" } else { "Pause" };
-        pause_btn_clone.set_label(new_label);
+        let new_icon = if !currently_paused {
+            "media-playback-start-symbolic"
+        } else {
+            "media-playback-pause-symbolic"
+        };
+        pause_icon_clone.set_icon_name(Some(new_icon));
+        pause_label_clone.set_label(new_label);
     });
 
     let make_menu_button = |label: &str, menu: &gtk4::gio::Menu| -> gtk4::MenuButton {
@@ -151,14 +175,21 @@ fn build_ui(app: &Application, state: Rc<RefCell<AppState>>) {
 
     // View menu.
     let view_pause_state = state.clone();
-    let view_pause_btn = pause_btn_for_menu.clone();
+    let view_pause_icon = pause_icon_for_menu.clone();
+    let view_pause_label = pause_label_for_menu.clone();
     let view_pause_action = gtk4::gio::SimpleAction::new("pause-resume", None);
     view_pause_action.connect_activate(move |_, _| {
         let mut st = view_pause_state.borrow_mut();
         let currently_paused = *st.paused.borrow();
         *st.paused.borrow_mut() = !currently_paused;
         let new_label = if !currently_paused { "Resume" } else { "Pause" };
-        view_pause_btn.set_label(new_label);
+        let new_icon = if !currently_paused {
+            "media-playback-start-symbolic"
+        } else {
+            "media-playback-pause-symbolic"
+        };
+        view_pause_icon.set_icon_name(Some(new_icon));
+        view_pause_label.set_label(new_label);
     });
     app.add_action(&view_pause_action);
     let view_menu = gtk4::gio::Menu::new();
@@ -195,8 +226,8 @@ fn build_ui(app: &Application, state: Rc<RefCell<AppState>>) {
     help_menu.append(Some("About"), Some("app.about"));
     menu_bar.append(&make_menu_button("Help", &help_menu));
 
-    // Pause/Resume toggle button (visible next to menu bar).
-    box_.append(&pause_btn);
+    // Pause/Resume toggle button: placed centre-bottom of the window.
+    // (Appended to `outer` after the content box, below.)
 
     let end_btn = gtk4::Button::with_label("End Top Process");
     end_btn.set_halign(gtk4::Align::Start);
@@ -280,6 +311,7 @@ fn build_ui(app: &Application, state: Rc<RefCell<AppState>>) {
     box_.append(&warn_box);
 
     outer.append(&box_);
+    outer.append(&pause_btn);
     window.set_child(Some(&outer));
     window.present();
 
