@@ -7,6 +7,7 @@ Assertions follow planning/EPIC_002_Understandability/testing.md (UI/E2E rows).
 """
 
 import os
+import subprocess
 import sys
 import time
 import unittest
@@ -182,6 +183,67 @@ class TestPause(UiTestCase):
         btn = h.wait_for_node(self.app, "Resume", role="button", timeout=2)
         h.press(btn)
         self.assertIsNotNone(h.wait_for_node(self.app, "Pause", timeout=3))
+
+
+class TestPauseBackdrop(unittest.TestCase):
+    """The Pause button must not look greyed out when the app window is not
+    focused (GTK `:backdrop` state, e.g. right after the app starts while
+    another window has focus). Theme backdrop rules dim button text to grey;
+    the pause button overrides that.
+
+    Uses GTK_THEME=Greybird, whose backdrop rule `button:backdrop label
+    { color: #858585 }` reproduces the reported symptom under headless Xvfb.
+    """
+
+    def _text_darkness(self, wx, wy, ww, wd):
+        """Darkest pixel sum in the Pause label region (right of the icon)."""
+        shot = h.screenshot()
+        im = Image.open(shot).convert("RGB")
+        crop = im.crop((wx + ww // 2 - 10, wy + wd - 70, wx + ww // 2 + 55, wy + wd - 5))
+        os.remove(shot)
+        return min(sum(px) for px in crop.getdata())
+
+    def test_pause_text_not_greyed_when_window_unfocused(self):
+        h.ensure_display()
+        proc = h.AppProcess(env_extra={"GTK_THEME": "Greybird"}).start()
+        other = None
+        try:
+            app, frame = h.wait_for_window_presented(timeout=20)
+            self.assertIsNotNone(app, "why-slow window did not appear")
+            time.sleep(3.5)
+            wx, wy, ww, wd, _ = h.window_geometry()
+            focused_darkest = self._text_darkness(wx, wy, ww, wd)
+
+            # Give focus to another window (a real WM focus change, so GTK
+            # puts the why-slow window into the :backdrop state).
+            other = subprocess.Popen(
+                ["xmessage", "focus-stealer"],
+                env=dict(os.environ, DISPLAY=h.DISPLAY),
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            time.sleep(1.5)
+            import pyatspi
+
+            self.assertFalse(
+                frame.getState().contains(pyatspi.STATE_ACTIVE),
+                "why-slow window did not lose focus (backdrop state not entered)",
+            )
+            unfocused_darkest = self._text_darkness(wx, wy, ww, wd)
+
+            # Before the fix the backdrop theme rule dimmed the label to
+            # #858585 (sum ~399); with the .pause-button:backdrop override it
+            # stays dark like the focused state (difference small).
+            self.assertLess(
+                abs(unfocused_darkest - focused_darkest),
+                80,
+                f"Pause label greys out in backdrop: focused={focused_darkest} "
+                f"unfocused={unfocused_darkest}",
+            )
+        finally:
+            if other is not None:
+                other.terminate()
+            proc.stop()
 
 
 class TestAlertTile(UiTestCase):
