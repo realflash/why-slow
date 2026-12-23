@@ -247,12 +247,18 @@ def _colored_pixels_in_window(shot, wx, wy, ww, wd):
 class TestDrilldownAndProperties(UiTestCase):
     """US-008 drilldown + US-010 Application properties window."""
 
-    def _drilldown_memory(self):
+    def _drilldown_memory(self, button=1):
         wx, wy, ww, wd, _ = h.window_geometry()
         # Memory pie centre ≈ middle third; click centre toggles drilldown.
-        h.click_screen(wx + ww // 2, wy + wd // 2 - 10)
+        h.click_screen(wx + ww // 2, wy + wd // 2 - 10, button=button)
         time.sleep(0.7)
         return h.wait_for_node(self.app, "Return to all charts", timeout=3)
+
+    def test_right_click_also_expands_pie(self):
+        # US-008: left-clicking OR right-clicking expands the pie; right-click
+        # no longer opens a "Move to category" context menu.
+        ret = self._drilldown_memory(button=3)
+        self.assertIsNotNone(ret, "right-clicking a pie did not enter drilldown")
 
     def test_click_expands_pie_and_return_restores(self):
         ret = self._drilldown_memory()
