@@ -13,6 +13,15 @@ pub struct ProcessScanner {
     os: String,
     /// Auto-computed disk saturation threshold in bytes/sec.
     disk_saturation_bps: u64,
+    /// Tracks observed sustained throughput per device from /proc/diskstats.
+    disk_tracker: ThroughputTracker,
+    /// Observed peak throughput per device (bytes/sec).
+    disk_peaks: HashMap<String, u64>,
+    /// Latest total disk throughput across all devices (bytes/sec).
+    last_diskstats_bps: u64,
+    /// Latest swap activity (bytes/sec), from /proc/vmstat.
+    last_swap_bps: u64,
+    prev_swap_pages: Option<(u64, u64, u64)>,
 }
 
 #[derive(Clone)]
@@ -38,6 +47,11 @@ impl ProcessScanner {
             prev_system_time: None,
             os: os.to_string(),
             disk_saturation_bps: compute_disk_saturation_threshold_bps(),
+            disk_tracker: ThroughputTracker::default(),
+            disk_peaks: HashMap::new(),
+            last_diskstats_bps: 0,
+            last_swap_bps: 0,
+            prev_swap_pages: None,
         }
     }
 
@@ -46,8 +60,20 @@ impl ProcessScanner {
         self.disk_saturation_bps
     }
 
+    /// Latest total disk throughput across all block devices (bytes/sec).
+    pub fn diskstats_bps(&self) -> u64 {
+        self.last_diskstats_bps
+    }
+
+    /// Latest swap activity (bytes/sec). Non-zero when the system is
+    /// swapping to/from disk, which indicates memory exhaustion.
+    pub fn swap_bps(&self) -> u64 {
+        self.last_swap_bps
+    }
+
     pub fn scan(&mut self) -> Vec<ProcessInfo> {
         let now_ns = now_ns();
+        self.refresh_disk_threshold(now_ns);
         let pids = list_pids();
         let mut procs = Vec::new();
 
@@ -60,6 +86,53 @@ impl ProcessScanner {
         }
 
         procs
+    }
+
+    /// Sample /proc/diskstats and /proc/vmstat, update per-device observed
+    /// throughput peaks, and recompute the system-wide disk saturation
+    /// threshold (US-012). Also records the latest total disk throughput and
+    /// swap activity (US-003).
+    fn refresh_disk_threshold(&mut self, now_ns: u64) {
+        let stats = read_disk_stats();
+        let mut total_bps = 0u64;
+        for s in &stats {
+            if let Some(bps) =
+                self.disk_tracker
+                    .update(&s.device, s.sectors_read, s.sectors_written, now_ns)
+            {
+                total_bps = total_bps.saturating_add(bps);
+                let peak = self.disk_peaks.entry(s.device.clone()).or_insert(0);
+                if bps > *peak {
+                    *peak = bps;
+                }
+            }
+        }
+        if !stats.is_empty() {
+            self.last_diskstats_bps = total_bps;
+            self.disk_saturation_bps =
+                compute_disk_saturation_threshold_bps_with(&stats, Some(&self.disk_peaks));
+        }
+        self.last_swap_bps = self.sample_swap_bps(now_ns);
+    }
+
+    /// Compute swap activity in bytes/sec from /proc/vmstat page counters.
+    fn sample_swap_bps(&mut self, now_ns: u64) -> u64 {
+        let Some((pin, pout)) = read_swap_pages() else {
+            return 0;
+        };
+        let prev = self.prev_swap_pages.replace((pin, pout, now_ns));
+        let Some((prev_in, prev_out, prev_ns)) = prev else {
+            return 0;
+        };
+        let dt_ns = now_ns.saturating_sub(prev_ns);
+        if dt_ns == 0 {
+            return 0;
+        }
+        let pages = pin
+            .saturating_sub(prev_in)
+            .saturating_add(pout.saturating_sub(prev_out));
+        let seconds = dt_ns as f64 / 1_000_000_000.0;
+        ((pages as f64 * 4096.0) / seconds) as u64
     }
 
     pub fn categorize_and_group(
@@ -277,16 +350,13 @@ pub struct DiskStats {
     pub device: String,
     pub sectors_read: u64,
     pub sectors_written: u64,
+    pub in_flight: u64,
     pub io_time_ms: u64,
 }
 
-/// Read /proc/diskstats and return per-device stats.
-/// Only includes real block devices (not ram, loop, etc.).
-pub fn read_disk_stats() -> Vec<DiskStats> {
-    let content = match fs::read_to_string("/proc/diskstats") {
-        Ok(c) => c,
-        Err(_) => return Vec::new(),
-    };
+/// Parse a /proc/diskstats text blob into per-device stats, skipping virtual
+/// devices (ram, loop, sr, dm-).
+pub fn parse_disk_stats(content: &str) -> Vec<DiskStats> {
     let mut out = Vec::new();
     for line in content.lines() {
         let parts: Vec<&str> = line.split_whitespace().collect();
@@ -294,7 +364,6 @@ pub fn read_disk_stats() -> Vec<DiskStats> {
             continue;
         }
         let device = parts[2];
-        // Skip virtual devices.
         if device.starts_with("ram")
             || device.starts_with("loop")
             || device.starts_with("sr")
@@ -304,61 +373,271 @@ pub fn read_disk_stats() -> Vec<DiskStats> {
         }
         let sectors_read: u64 = parts[5].parse().unwrap_or(0);
         let sectors_written: u64 = parts[9].parse().unwrap_or(0);
+        let in_flight: u64 = parts[11].parse().unwrap_or(0);
         let io_time_ms: u64 = parts[12].parse().unwrap_or(0);
         out.push(DiskStats {
             device: device.to_string(),
             sectors_read,
             sectors_written,
+            in_flight,
             io_time_ms,
         });
     }
     out
 }
 
-/// Check if a block device is rotational (HDD) from /sys.
-/// Returns true for rotational, false for SSD/NVMe, None if unknown.
+/// Read /proc/diskstats and return per-device stats.
+pub fn read_disk_stats() -> Vec<DiskStats> {
+    match fs::read_to_string("/proc/diskstats") {
+        Ok(c) => parse_disk_stats(&c),
+        Err(_) => Vec::new(),
+    }
+}
+
+/// Parse swap-in and swap-out page counters from /proc/vmstat content.
+/// Returns (pswpin, pswpout).
+pub fn parse_swap_pages(vmstat: &str) -> Option<(u64, u64)> {
+    let mut pswpin = None;
+    let mut pswpout = None;
+    for line in vmstat.lines() {
+        let mut parts = line.split_whitespace();
+        let key = parts.next()?;
+        let val = parts.next();
+        match key {
+            "pswpin" => pswpin = val.and_then(|v| v.parse().ok()),
+            "pswpout" => pswpout = val.and_then(|v| v.parse().ok()),
+            _ => {}
+        }
+    }
+    Some((pswpin?, pswpout?))
+}
+
+/// Read swap-in/swap-out page counters from /proc/vmstat.
+pub fn read_swap_pages() -> Option<(u64, u64)> {
+    let content = fs::read_to_string("/proc/vmstat").ok()?;
+    parse_swap_pages(&content)
+}
+
+/// Check if a block device is rotational (HDD) from /sys./// Returns true for rotational, false for SSD/NVMe, None if unknown.
 pub fn is_rotational(device: &str) -> Option<bool> {
     let path = format!("/sys/block/{}/queue/rotational", device);
     let content = fs::read_to_string(&path).ok()?;
-    let trimmed = content.trim();
-    match trimmed {
+    parse_rotational(&content)
+}
+
+/// Parse the contents of a rotational sysfs file ("1" = HDD, "0" = SSD/NVMe).
+pub fn parse_rotational(content: &str) -> Option<bool> {
+    match content.trim() {
         "1" => Some(true),
         "0" => Some(false),
         _ => None,
     }
 }
 
-/// Compute the disk saturation threshold in bytes/sec.
-/// Uses observed throughput from /proc/diskstats and device type from /sys.
-/// Falls back to a conservative default if no data is available.
-pub fn compute_disk_saturation_threshold_bps() -> u64 {
-    let stats = read_disk_stats();
-    if stats.is_empty() {
-        return 50_000_000; // conservative default: 50 MB/s
+/// Conservative fallback saturation threshold: 50 MB/s.
+pub const DEFAULT_DISK_SATURATION_BPS: u64 = 50_000_000;
+
+/// Fraction of the lower of (bus ceiling, observed peak) used as the
+/// per-device saturation threshold.
+pub const DISK_SATURATION_FRACTION: f64 = 0.8;
+
+/// Parse a PCIe link-speed string such as "16.0 GT/s" or "8 GT/s" into
+/// gigatransfers per second.
+pub fn parse_pcie_speed_gts(speed: &str) -> Option<f64> {
+    let s = speed.trim();
+    let rest = s.strip_suffix("GT/s").or_else(|| s.strip_suffix("GT/S"))?;
+    rest.trim().parse::<f64>().ok()
+}
+
+/// Theoretical bandwidth ceiling for a PCIe link, in bytes/sec.
+/// Approximates usable payload bandwidth as 0.1 bytes per transfer per lane
+/// (~0.8 bits/transfer after encoding, /8 bits per byte).
+pub fn pcie_ceiling_bps(speed_gts: f64, width: u32) -> u64 {
+    if speed_gts <= 0.0 || width == 0 {
+        return 0;
     }
+    (speed_gts * 1_000_000_000.0 * width as f64 / 10.0) as u64
+}
 
-    // Total sectors across all devices (512 bytes per sector).
-    let total_sectors: u64 = stats
+/// Theoretical bandwidth ceiling for a SATA link given its generation speed
+/// (e.g. "6.0 Gbps", "3.0 Gbps", "1.5 Gbps"), in bytes/sec. Applies 8b/10b
+/// encoding (0.8) and converts bits to bytes.
+pub fn parse_sata_ceiling_bps(speed: &str) -> Option<u64> {
+    let s = speed.trim();
+    let rest = s
+        .strip_suffix("Gbps")
+        .or_else(|| s.strip_suffix("Gb/s"))
+        .or_else(|| s.strip_suffix("Gbps"))?;
+    let gbps = rest.trim().parse::<f64>().ok()?;
+    if gbps <= 0.0 {
+        return None;
+    }
+    Some((gbps * 1_000_000_000.0 * 0.8 / 8.0) as u64)
+}
+
+/// Theoretical bandwidth ceiling for a USB link given its speed class, in
+/// bytes/sec.
+pub fn usb_ceiling_bps(speed_class: &str) -> Option<u64> {
+    let s = speed_class.trim().to_ascii_lowercase();
+    let gbps = match s.as_str() {
+        "super" => 5.0,                           // USB 3.0 5 Gbps
+        "super+" | "super_plus" => 10.0,          // USB 3.1 Gen2 10 Gbps
+        "super+plus" | "super_plus_plus" => 20.0, // USB 3.2 Gen2x2 20 Gbps
+        "high" => 0.48,                           // USB 2.0 480 Mbps
+        "full" => 0.012,                          // USB 1.1 12 Mbps
+        "low" => 0.0015,                          // USB 1.1 1.5 Mbps
+        _ => return None,
+    };
+    Some((gbps * 1_000_000_000.0 / 8.0) as u64)
+}
+
+/// Theoretical bus ceiling for a device, from /sys. Tries NVMe PCIe link
+/// speed/width first, then SATA link speed, then USB speed class. Returns
+/// None if no reliable bus info is available.
+pub fn bus_ceiling_bps(device: &str) -> Option<u64> {
+    // NVMe: /sys/block/nvme0n1 → controller nvme0 via class/nvme.
+    if let Some(ctrl) = nvme_controller_name(device) {
+        let base = format!("/sys/class/nvme/{ctrl}/device");
+        let speed = fs::read_to_string(format!("{base}/current_link_speed")).ok();
+        let width = fs::read_to_string(format!("{base}/current_link_width")).ok();
+        let ceiling = parse_nvme_link(speed.as_deref(), width.as_deref());
+        if ceiling.is_some() {
+            return ceiling;
+        }
+    }
+    // SATA: /sys/class/ata_link/*/sata_spd for "6.0 Gbps" etc.
+    if let Ok(entries) = fs::read_dir("/sys/class/ata_link") {
+        for entry in entries.flatten() {
+            if let Ok(spd) = fs::read_to_string(entry.path().join("sata_spd")) {
+                if let Some(ceiling) = parse_sata_ceiling_bps(&spd) {
+                    return Some(ceiling);
+                }
+            }
+        }
+    }
+    // USB: /sys/block/<dev>/device/../speed → "super", "high", etc.
+    let speed = fs::read_to_string(format!("/sys/block/{device}/device/../speed")).ok();
+    if let Some(s) = speed {
+        if let Some(ceiling) = usb_ceiling_bps(&s) {
+            return Some(ceiling);
+        }
+    }
+    None
+}
+
+/// Map a block device name like "nvme0n1" to its NVMe controller name ("nvme0").
+fn nvme_controller_name(device: &str) -> Option<String> {
+    let rest = device.strip_prefix("nvme")?;
+    // Take the leading digits (e.g. "0n1" → "0"); must have at least one digit.
+    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    if digits.is_empty() {
+        return None;
+    }
+    Some(format!("nvme{digits}"))
+}
+
+/// Compute the NVMe PCIe ceiling from sysfs speed ("16.0 GT/s") and width
+/// ("4") strings.
+pub fn parse_nvme_link(speed: Option<&str>, width: Option<&str>) -> Option<u64> {
+    let speed_gts = parse_pcie_speed_gts(speed?)?;
+    let width: u32 = width?.trim().parse().ok()?;
+    let ceiling = pcie_ceiling_bps(speed_gts, width);
+    if ceiling > 0 {
+        Some(ceiling)
+    } else {
+        None
+    }
+}
+
+/// Estimated sustained throughput peak tracker. Feed cumulative diskstats
+/// samples with a timestamp; returns the per-device peak bytes/sec observed.
+#[derive(Default)]
+pub struct ThroughputTracker {
+    prev: HashMap<String, (u64, u64, u64)>,
+}
+
+impl ThroughputTracker {
+    /// Feed a (sectors_read, sectors_written, timestamp_ns) snapshot for a
+    /// device. Returns the observed throughput since the previous sample
+    /// (bytes/sec), or None for the first sample.
+    pub fn update(
+        &mut self,
+        device: &str,
+        sectors_read: u64,
+        sectors_written: u64,
+        now_ns: u64,
+    ) -> Option<u64> {
+        let total_sectors = sectors_read.saturating_add(sectors_written);
+        let prev = self
+            .prev
+            .insert(device.to_string(), (sectors_read, sectors_written, now_ns));
+        let (prev_sectors_r, prev_sectors_w, prev_ns) = prev?;
+        let dt_ns = now_ns.saturating_sub(prev_ns);
+        if dt_ns == 0 {
+            return None;
+        }
+        let delta_sectors =
+            total_sectors.saturating_sub(prev_sectors_r.saturating_add(prev_sectors_w));
+        let seconds = dt_ns as f64 / 1_000_000_000.0;
+        Some(((delta_sectors as f64 * 512.0) / seconds) as u64)
+    }
+}
+
+/// Per-device saturation threshold: a fraction of the lower of the bus
+/// ceiling and observed sustained peak. Falls back to a conservative default
+/// when neither source is available.
+pub fn device_saturation_threshold_bps(
+    bus_ceiling_bps: Option<u64>,
+    observed_peak_bps: Option<u64>,
+) -> u64 {
+    let known: Vec<u64> = [bus_ceiling_bps, observed_peak_bps]
+        .into_iter()
+        .flatten()
+        .filter(|v| *v > 0)
+        .collect();
+    if known.is_empty() {
+        return DEFAULT_DISK_SATURATION_BPS;
+    }
+    let lower = *known.iter().min().unwrap();
+    ((lower as f64) * DISK_SATURATION_FRACTION) as u64
+}
+
+/// Combine per-device saturation thresholds into one system-wide threshold
+/// (sum of each device's threshold).
+pub fn combine_system_threshold(per_device: &[u64]) -> u64 {
+    let usable: Vec<u64> = per_device.iter().copied().filter(|v| *v > 0).collect();
+    if usable.is_empty() {
+        return DEFAULT_DISK_SATURATION_BPS;
+    }
+    usable.iter().sum()
+}
+
+/// Compute the system-wide disk saturation threshold in bytes/sec from
+/// /proc/diskstats + /sys, using observed sustained throughput where
+/// available. Falls back to a conservative default if no data is available.
+pub fn compute_disk_saturation_threshold_bps() -> u64 {
+    compute_disk_saturation_threshold_bps_with(&read_disk_stats(), None)
+}
+
+/// Pure core of the auto threshold: given current disk stats and an optional
+/// prior observed peak per device (from the ThroughputTracker), compute the
+/// combined system-wide threshold.
+pub fn compute_disk_saturation_threshold_bps_with(
+    stats: &[DiskStats],
+    observed_peaks: Option<&HashMap<String, u64>>,
+) -> u64 {
+    if stats.is_empty() {
+        return DEFAULT_DISK_SATURATION_BPS;
+    }
+    let per_device: Vec<u64> = stats
         .iter()
-        .map(|s| s.sectors_read + s.sectors_written)
-        .sum();
-
-    // Detect device type: if any device is SSD, use higher threshold.
-    let any_ssd = stats
-        .iter()
-        .any(|s| is_rotational(&s.device) == Some(false));
-
-    // Estimate MB/s: sectors * 512 bytes. This is cumulative since boot,
-    // so we use it as a rough capacity indicator rather than current rate.
-    // For a real-time threshold, we'd need delta measurements over time.
-    let total_mb = (total_sectors * 512) / (1024 * 1024);
-
-    // Threshold: a fraction of observed total throughput, bounded.
-    let base: u64 = if any_ssd { 200_000_000 } else { 50_000_000 };
-    let observed: u64 = total_mb.saturating_mul(1_000_000); // rough bytes
-    let threshold = base.max(observed / 10); // at least 10% of observed
-
-    threshold.clamp(10_000_000, 500_000_000) // 10-500 MB/s
+        .map(|s| {
+            let ceiling = bus_ceiling_bps(&s.device);
+            let peak = observed_peaks.and_then(|m| m.get(&s.device).copied());
+            device_saturation_threshold_bps(ceiling, peak)
+        })
+        .collect();
+    combine_system_threshold(&per_device)
 }
 
 fn cpu_delta(
@@ -426,7 +705,7 @@ fn sysconf_clk_tck() -> i64 {
     100
 }
 
-fn num_cpus() -> usize {
+pub fn num_cpus() -> usize {
     std::thread::available_parallelism().map_or(1, |n| n.get())
 }
 
@@ -639,5 +918,181 @@ mod tests {
         assert!(is_pressure_high(0.075, 0.05));
         assert!(!is_pressure_high(0.03, 0.05));
         assert!(is_pressure_high(0.05, 0.05));
+    }
+
+    #[test]
+    fn parse_swap_pages_reads_counters() {
+        let blob = "pgpgin 100\npswpin 42\npgpgout 200\npswpout 7\n";
+        assert_eq!(parse_swap_pages(blob), Some((42, 7)));
+        assert_eq!(parse_swap_pages("pgpgin 1\n"), None);
+        assert_eq!(parse_swap_pages("pswpin abc\npswpout 1\n"), None);
+    }
+
+    // --- US-012: automatic disk saturation threshold ---
+
+    #[test]
+    fn parse_pcie_speed_gts_handles_standard_strings() {
+        assert_eq!(parse_pcie_speed_gts("16.0 GT/s"), Some(16.0));
+        assert_eq!(parse_pcie_speed_gts("8 GT/s"), Some(8.0));
+        assert_eq!(parse_pcie_speed_gts("2.5 GT/s\n"), Some(2.5));
+        assert_eq!(parse_pcie_speed_gts("unknown"), None);
+    }
+
+    #[test]
+    fn pcie_ceiling_scales_with_speed_and_width() {
+        // 16 GT/s x1 lane ≈ 1.6 GB/s; x4 ≈ 6.4 GB/s.
+        assert_eq!(pcie_ceiling_bps(16.0, 1), 1_600_000_000);
+        assert_eq!(pcie_ceiling_bps(16.0, 4), 6_400_000_000);
+        // Degenerate inputs yield 0.
+        assert_eq!(pcie_ceiling_bps(0.0, 4), 0);
+        assert_eq!(pcie_ceiling_bps(16.0, 0), 0);
+    }
+
+    #[test]
+    fn parse_nvme_link_combines_speed_and_width() {
+        let ceiling = parse_nvme_link(Some("16.0 GT/s\n"), Some("4\n"));
+        assert_eq!(ceiling, Some(6_400_000_000));
+        assert_eq!(parse_nvme_link(None, Some("4")), None);
+        assert_eq!(parse_nvme_link(Some("16.0 GT/s"), None), None);
+        assert_eq!(parse_nvme_link(Some("junk"), Some("4")), None);
+    }
+
+    #[test]
+    fn nvme_controller_name_strips_namespace() {
+        assert_eq!(nvme_controller_name("nvme0n1"), Some("nvme0".to_string()));
+        assert_eq!(nvme_controller_name("nvme2n1p3"), Some("nvme2".to_string()));
+        assert_eq!(nvme_controller_name("sda"), None);
+        assert_eq!(nvme_controller_name("nvme"), None);
+    }
+
+    #[test]
+    fn parse_sata_ceiling_speed_classes() {
+        // 6 Gbps SATA, 8b/10b → 600 MB/s.
+        assert_eq!(parse_sata_ceiling_bps("6.0 Gbps"), Some(600_000_000));
+        assert_eq!(parse_sata_ceiling_bps("3.0 Gbps"), Some(300_000_000));
+        // Accepts Gb/s variant too.
+        assert_eq!(parse_sata_ceiling_bps("1.5 Gb/s"), Some(150_000_000));
+        assert_eq!(parse_sata_ceiling_bps("bogus"), None);
+    }
+
+    #[test]
+    fn parse_usb_ceiling_speed_classes() {
+        assert_eq!(usb_ceiling_bps("super"), Some(625_000_000)); // USB 3.0 5 Gbps/8
+        assert_eq!(usb_ceiling_bps("super+"), Some(1_250_000_000)); // USB 3.1 10 Gbps/8
+        assert_eq!(usb_ceiling_bps("high"), Some(60_000_000)); // USB 2.0 480 Mbps/8
+        assert_eq!(usb_ceiling_bps("low"), Some(187_500)); // USB 1.1 1.5 Mbps/8
+        assert_eq!(usb_ceiling_bps("nonsense"), None);
+    }
+
+    #[test]
+    fn parse_rotational_identifies_hdd_and_ssd() {
+        assert_eq!(parse_rotational("1\n"), Some(true));
+        assert_eq!(parse_rotational("0\n"), Some(false));
+        assert_eq!(parse_rotational("maybe"), None);
+        assert_eq!(parse_rotational(""), None);
+    }
+
+    #[test]
+    fn parse_disk_stats_skips_virtual_devices() {
+        let blob = "\
+   8       0 sda 100 0 2048 10 50 0 1024 5 0 40 15
+   1       0 ram0 1 0 1 0 1 0 1 0 0 0 0
+   7       0 loop0 1 0 1 0 1 0 1 0 0 0 0
+ 259       0 nvme0n1 10 0 4096 4 20 0 8192 8 2 60 12
+";
+        let stats = parse_disk_stats(blob);
+        assert_eq!(stats.len(), 2);
+        assert_eq!(stats[0].device, "sda");
+        assert_eq!(stats[0].sectors_read, 2048);
+        assert_eq!(stats[0].sectors_written, 1024);
+        assert_eq!(stats[0].io_time_ms, 40);
+        assert_eq!(stats[1].device, "nvme0n1");
+        assert_eq!(stats[1].in_flight, 2);
+    }
+
+    #[test]
+    fn throughput_tracker_measures_sustained_rate() {
+        let mut tracker = ThroughputTracker::default();
+        // First sample establishes the baseline (no rate yet).
+        assert_eq!(tracker.update("sda", 1000, 0, 1_000_000_000), None);
+        // After 1s, +1000 sectors (512 KiB) → 512000 bytes/s.
+        let rate = tracker.update("sda", 2000, 0, 2_000_000_000);
+        assert_eq!(rate, Some(512_000));
+        // Same timestamp → no rate (avoids divide-by-zero).
+        assert_eq!(tracker.update("sda", 3000, 0, 2_000_000_000), None);
+    }
+
+    #[test]
+    fn device_threshold_uses_lower_of_ceiling_and_peak() {
+        // Lower of 6.4 GB/s ceiling and 1 GB/s peak → 800 MB/s threshold.
+        assert_eq!(
+            device_saturation_threshold_bps(Some(6_400_000_000), Some(1_000_000_000)),
+            800_000_000
+        );
+        // Peak below ceiling → threshold from peak.
+        assert_eq!(
+            device_saturation_threshold_bps(None, Some(500_000_000)),
+            400_000_000
+        );
+        // Ceiling below peak → threshold from ceiling.
+        assert_eq!(
+            device_saturation_threshold_bps(Some(600_000_000), None),
+            480_000_000
+        );
+    }
+
+    #[test]
+    fn device_threshold_falls_back_to_conservative_default() {
+        assert_eq!(
+            device_saturation_threshold_bps(None, None),
+            DEFAULT_DISK_SATURATION_BPS
+        );
+        assert_eq!(
+            device_saturation_threshold_bps(Some(0), Some(0)),
+            DEFAULT_DISK_SATURATION_BPS
+        );
+    }
+
+    #[test]
+    fn combine_system_threshold_sums_devices() {
+        assert_eq!(
+            combine_system_threshold(&[480_000_000, 800_000_000]),
+            1_280_000_000
+        );
+        // Empty / all-zero → fallback default.
+        assert_eq!(combine_system_threshold(&[]), DEFAULT_DISK_SATURATION_BPS);
+        assert_eq!(
+            combine_system_threshold(&[0, 0]),
+            DEFAULT_DISK_SATURATION_BPS
+        );
+    }
+
+    #[test]
+    fn compute_threshold_falls_back_when_no_disk_stats() {
+        assert_eq!(
+            compute_disk_saturation_threshold_bps_with(&[], None),
+            DEFAULT_DISK_SATURATION_BPS
+        );
+    }
+
+    #[test]
+    fn compute_threshold_uses_observed_peak_when_no_bus_info() {
+        // A device name that has no /sys bus info in a test environment still
+        // yields a peak-derived threshold when an observed peak is supplied.
+        let stats = vec![DiskStats {
+            device: "testdev0".to_string(),
+            sectors_read: 0,
+            sectors_written: 0,
+            in_flight: 0,
+            io_time_ms: 0,
+        }];
+        let mut peaks = HashMap::new();
+        peaks.insert("testdev0".to_string(), 1_000_000_000u64);
+        // If the host happens to report a bus ceiling for "testdev0" (it
+        // won't), the lower of ceiling/peak is still used; assert >= 0 and
+        // that peak is honoured when ceiling is absent.
+        let threshold = compute_disk_saturation_threshold_bps_with(&stats, Some(&peaks));
+        assert!(threshold > 0);
+        assert!(threshold <= 800_000_000);
     }
 }

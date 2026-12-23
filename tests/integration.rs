@@ -109,6 +109,7 @@ fn override_changes_category_in_pipeline() {
         display_name: None,
         archived: false,
         merged_into: None,
+        binaries: vec![],
     }];
     let apps_with_override = group_into_apps(&[proc], &allocations, "linux");
     assert_eq!(apps_with_override[0].category, ProcessCategory::User);
@@ -132,13 +133,18 @@ fn memory_segments_sum_to_hundred_percent() {
 }
 
 #[test]
-fn disk_segments_sum_to_hundred_percent() {
+fn disk_segments_store_raw_byte_rates() {
     let user = vec![("firefox".to_string(), 3000)];
-    // system=1000, background=1000, user=3000, total=5000
-    // system: 20%, background: 20%, user: 60%
+    // Segment values are raw bps; the renderer normalises to chart.total.
     let segs = build_disk_segments(&user, 1000.0, 1000.0, 5000.0);
     let total: f64 = segs.iter().map(|s| s.disk_activity_bps as f64).sum();
-    assert!((total - 100.0).abs() < 0.01, "segments should sum to 100%");
+    assert!(
+        (total - 5000.0).abs() < 0.01,
+        "segments should sum to raw total"
+    );
+    // Empty space is spare capacity: 5000 used of a 20000 threshold is 25%.
+    let used: f64 = segs.iter().map(|s| s.disk_activity_bps as f64).sum();
+    assert!((used / 20_000.0 * 100.0 - 25.0).abs() < 0.01);
 }
 
 #[test]
@@ -153,6 +159,8 @@ fn evaluate_flags_high_cpu_memory_and_disk() {
             used_percent: 95.0,
             smoothed_percent: Some(95.0),
             alert_state: AlertState::Normal,
+            swap_note: None,
+            alert_segment: None,
         },
         PieChartData {
             title: "Memory".into(),
@@ -162,6 +170,8 @@ fn evaluate_flags_high_cpu_memory_and_disk() {
             used_percent: 95.0,
             smoothed_percent: Some(95.0),
             alert_state: AlertState::Normal,
+            swap_note: None,
+            alert_segment: None,
         },
         PieChartData {
             title: "Storage".into(),
@@ -171,6 +181,8 @@ fn evaluate_flags_high_cpu_memory_and_disk() {
             used_percent: 60_000_000.0,
             smoothed_percent: Some(60_000_000.0),
             alert_state: AlertState::Normal,
+            swap_note: None,
+            alert_segment: None,
         },
     ];
     evaluate(&mut charts, &settings);
@@ -191,6 +203,8 @@ fn evaluate_leaves_low_usage_normal() {
             used_percent: 10.0,
             smoothed_percent: Some(10.0),
             alert_state: AlertState::Normal,
+            swap_note: None,
+            alert_segment: None,
         },
         PieChartData {
             title: "Memory".into(),
@@ -200,15 +214,19 @@ fn evaluate_leaves_low_usage_normal() {
             used_percent: 10.0,
             smoothed_percent: Some(10.0),
             alert_state: AlertState::Normal,
+            swap_note: None,
+            alert_segment: None,
         },
         PieChartData {
             title: "Storage".into(),
             description: "d".into(),
             segments: vec![],
-            total: 1000.0,
+            total: 50_000_000.0,
             used_percent: 1000.0,
             smoothed_percent: Some(1000.0),
             alert_state: AlertState::Normal,
+            swap_note: None,
+            alert_segment: None,
         },
     ];
     evaluate(&mut charts, &settings);
@@ -234,6 +252,7 @@ fn db_override_persists_and_affects_categorization() {
             display_name: None,
             archived: false,
             merged_into: None,
+            binaries: vec![],
         })
         .expect("upsert");
         let loaded = db.load_allocations("linux").expect("load");
@@ -253,6 +272,7 @@ fn db_override_persists_and_affects_categorization() {
         display_name: None,
         archived: false,
         merged_into: None,
+        binaries: vec![],
     }];
     // Without override → System (/usr/bin/)
     assert_eq!(categorize(&proc, &[], "linux"), ProcessCategory::System);
@@ -276,6 +296,8 @@ fn is_busy_and_alert_state_agree() {
         used_percent: 90.0,
         smoothed_percent: Some(90.0),
         alert_state: AlertState::Normal,
+        swap_note: None,
+        alert_segment: None,
     };
     assert!(is_busy(&chart, &settings));
     evaluate(&mut [chart], &settings);
@@ -289,6 +311,8 @@ fn is_busy_and_alert_state_agree() {
         used_percent: 90.0,
         smoothed_percent: Some(90.0),
         alert_state: AlertState::Normal,
+        swap_note: None,
+        alert_segment: None,
     };
     assert!(is_busy(&chart2, &settings));
 }
@@ -314,6 +338,7 @@ fn us009_move_app_to_category_flow() {
         display_name: None,
         archived: false,
         merged_into: None,
+        binaries: vec![],
     })
     .expect("upsert override");
 
@@ -369,6 +394,7 @@ fn us009_move_app_to_category_can_change_to_any_category() {
         display_name: None,
         archived: false,
         merged_into: None,
+        binaries: vec![],
     })
     .expect("upsert background");
     assert_eq!(
@@ -391,6 +417,7 @@ fn us009_move_app_to_category_can_change_to_any_category() {
         display_name: None,
         archived: false,
         merged_into: None,
+        binaries: vec![],
     })
     .expect("upsert system");
     assert_eq!(
@@ -403,4 +430,79 @@ fn us009_move_app_to_category_can_change_to_any_category() {
     );
 
     let _ = std::fs::remove_file(&path);
+}
+
+// --- EPIC 002: Looking... state, storage composition, smoothing ---
+
+#[test]
+fn us006_looking_state_until_first_smoothed_sample() {
+    use why_slow::platform::linux::ui::is_looking;
+
+    // No charts yet → Looking.
+    assert!(is_looking(&[]));
+
+    // After the first rebuild_charts, each chart gets a first moving-average
+    // sample; before that (smoothed_percent None) we stay in Looking.
+    let charts_with_none = vec![PieChartData {
+        title: "Processor".into(),
+        description: "d".into(),
+        segments: vec![],
+        total: 100.0,
+        used_percent: 10.0,
+        smoothed_percent: None,
+        alert_state: AlertState::Normal,
+        swap_note: None,
+        alert_segment: None,
+    }];
+    assert!(is_looking(&charts_with_none));
+
+    let charts_with_some = vec![PieChartData {
+        smoothed_percent: Some(10.0),
+        ..charts_with_none.into_iter().next().unwrap()
+    }];
+    assert!(!is_looking(&charts_with_some));
+}
+
+#[test]
+fn us003_storage_composition_uses_threshold_and_swap_exclusion() {
+    use why_slow::platform::linux::ui::{compose_storage, StorageSummary};
+    let StorageSummary {
+        sys_bps,
+        used_bps,
+        unattributable_bps,
+        swap_excluded_bps,
+        threshold_bps,
+        swap_note,
+    } = compose_storage(3_000_000, 8_000_000, 2_000_000, 500_000, 50_000_000);
+    // diskstats 8M - pid 3M = 5M unattributable; 2M swap excluded → 3M remains.
+    assert_eq!(unattributable_bps, 5_000_000);
+    assert_eq!(swap_excluded_bps, 2_000_000);
+    assert_eq!(sys_bps, 3_500_000); // 0.5M system process + 3M unattributable
+    assert_eq!(used_bps, 6_000_000); // 3M pid + 3M unattributable (< 8M diskstats)
+    assert_eq!(threshold_bps, 50_000_000);
+    assert!(swap_note.is_some());
+}
+
+#[test]
+fn us004_smoothing_rejects_single_sample_burst() {
+    let mut s = Smoother::new(5);
+    // A one-refresh 100% burst then zeros should not push the average near 100%.
+    let smoothed: Vec<f64> = [100.0, 0.0, 0.0, 0.0, 0.0]
+        .into_iter()
+        .map(|v| s.push(v).unwrap())
+        .collect();
+    assert!((smoothed[0] - 100.0).abs() < 0.01); // first sample is the raw burst
+                                                 // By the fifth sample, the burst is diluted to 20%.
+    assert!((smoothed[4] - 20.0).abs() < 0.01);
+}
+
+#[test]
+fn us004_smoothing_reflects_sustained_load_within_a_few_samples() {
+    let mut s = Smoother::new(3);
+    let smoothed: Vec<f64> = [0.0, 90.0, 90.0, 90.0]
+        .into_iter()
+        .map(|v| s.push(v).unwrap())
+        .collect();
+    assert!(smoothed[2] >= 60.0);
+    assert!(smoothed[3] >= 60.0);
 }

@@ -54,6 +54,9 @@ pub struct AppAllocation {
     pub archived: bool,
     /// The launch_identity of the app this was merged into (if archived).
     pub merged_into: Option<String>,
+    /// Binary names that form this application (US-010). Multiple processes
+    /// and binaries can belong to one application.
+    pub binaries: Vec<String>,
 }
 
 /// Aggregated data for one segment of a pie chart.
@@ -189,15 +192,22 @@ pub struct PieChartData {
     pub title: String,
     pub description: String,
     pub segments: Vec<Segment>,
-    /// Normalization factor for rendering: system capacity (100% for all charts).
+    /// Normalization factor for rendering: system capacity (100% for all charts;
+    /// for Storage this is the auto-determined saturation threshold).
     /// Segments are drawn relative to this value, leaving empty space for unused capacity.
     pub total: f64,
-    /// Raw instantaneous utilization percentage (before smoothing).
+    /// Raw instantaneous utilization (percent for CPU/Memory, bytes/sec for Storage).
     pub used_percent: f64,
-    /// Smoothed utilization percentage after moving-average filtering.
+    /// Smoothed utilization after moving-average filtering.
     /// None until the first sample has been collected (Looking state).
     pub smoothed_percent: Option<f64>,
     pub alert_state: AlertState,
+    /// Optional explanatory note shown in place of / alongside the warning
+    /// (e.g. swap activity pointing the user at the Memory chart).
+    pub swap_note: Option<String>,
+    /// Index of the specific segment that triggered an alert (e.g. an app
+    /// pinned to one core, "possibly stuck"). None = whole chart / generic.
+    pub alert_segment: Option<usize>,
 }
 
 /// User-configurable thresholds for auto-launch.
@@ -205,7 +215,6 @@ pub struct PieChartData {
 pub struct Settings {
     pub cpu_threshold_percent: f64,
     pub mem_threshold_percent: f64,
-    pub disk_activity_threshold_bps: u64,
     pub window_width: i32,
     pub window_height: i32,
 }
@@ -215,7 +224,6 @@ impl Default for Settings {
         Self {
             cpu_threshold_percent: 85.0,
             mem_threshold_percent: 90.0,
-            disk_activity_threshold_bps: 50_000_000,
             window_width: 900,
             window_height: 600,
         }
@@ -228,7 +236,6 @@ pub fn clamp_settings(settings: &Settings) -> Settings {
     Settings {
         cpu_threshold_percent: settings.cpu_threshold_percent.clamp(0.0, 100.0),
         mem_threshold_percent: settings.mem_threshold_percent.clamp(0.0, 100.0),
-        disk_activity_threshold_bps: settings.disk_activity_threshold_bps.clamp(0, u64::MAX),
         window_width: settings.window_width.clamp(100, 4096),
         window_height: settings.window_height.clamp(100, 4096),
     }
@@ -255,6 +262,38 @@ pub fn warning_message(title: &str) -> Option<&'static str> {
         "Storage" => Some("Data storage is very busy. Can you close some of these apps?"),
         _ => None,
     }
+}
+
+/// Specific warning text for an alerted segment (US-011), e.g.
+/// "Application x is using all of a processor. Possibly stuck."
+/// Falls back to the generic chart warning when no specific segment is
+/// flagged, or returns None when the chart is not alerted.
+pub fn segment_warning(chart: &PieChartData) -> Option<String> {
+    if !chart.alert_state.is_busy() {
+        return None;
+    }
+    if let Some(idx) = chart.alert_segment {
+        if let Some(seg) = chart.segments.get(idx) {
+            let name = &seg.name;
+            let msg = match chart.title.as_str() {
+                "Processor" => format!(
+                    "Application {} is using all of a processor. Possibly stuck.",
+                    name
+                ),
+                "Memory" => format!(
+                    "Application {} is using a lot of memory. Can you close it?",
+                    name
+                ),
+                "Storage" => format!(
+                    "Application {} is using a lot of storage activity. Can you close it?",
+                    name
+                ),
+                _ => warning_message(&chart.title)?.to_string(),
+            };
+            return Some(msg);
+        }
+    }
+    warning_message(&chart.title).map(|s| s.to_string())
 }
 
 #[cfg(test)]
@@ -305,11 +344,70 @@ mod tests {
     }
 
     #[test]
+    fn segment_warning_names_stuck_application() {
+        let chart = PieChartData {
+            title: "Processor".to_string(),
+            description: "d".to_string(),
+            segments: vec![Segment {
+                name: "chrome".to_string(),
+                category: ProcessCategory::User,
+                cpu_percent: 25.0,
+                mem_percent: 0.0,
+                disk_activity_bps: 0,
+            }],
+            total: 100.0,
+            used_percent: 30.0,
+            smoothed_percent: Some(30.0),
+            alert_state: AlertState::Busy,
+            swap_note: None,
+            alert_segment: Some(0),
+        };
+        assert_eq!(
+            segment_warning(&chart).as_deref(),
+            Some("Application chrome is using all of a processor. Possibly stuck.")
+        );
+    }
+
+    #[test]
+    fn segment_warning_falls_back_to_generic_when_no_segment() {
+        let chart = PieChartData {
+            title: "Memory".to_string(),
+            description: "d".to_string(),
+            segments: vec![],
+            total: 100.0,
+            used_percent: 95.0,
+            smoothed_percent: Some(95.0),
+            alert_state: AlertState::Busy,
+            swap_note: None,
+            alert_segment: None,
+        };
+        assert_eq!(
+            segment_warning(&chart).as_deref(),
+            Some("Working memory is fully used. Can you close some of these apps?")
+        );
+    }
+
+    #[test]
+    fn segment_warning_none_when_normal() {
+        let chart = PieChartData {
+            title: "Processor".to_string(),
+            description: "d".to_string(),
+            segments: vec![],
+            total: 100.0,
+            used_percent: 10.0,
+            smoothed_percent: Some(10.0),
+            alert_state: AlertState::Normal,
+            swap_note: None,
+            alert_segment: None,
+        };
+        assert_eq!(segment_warning(&chart), None);
+    }
+
+    #[test]
     fn settings_defaults() {
         let s = Settings::default();
         assert_eq!(s.cpu_threshold_percent, 85.0);
         assert_eq!(s.mem_threshold_percent, 90.0);
-        assert_eq!(s.disk_activity_threshold_bps, 50_000_000);
         assert_eq!(s.window_width, 900);
         assert_eq!(s.window_height, 600);
     }
@@ -319,14 +417,12 @@ mod tests {
         let s = Settings {
             cpu_threshold_percent: 150.0,
             mem_threshold_percent: -10.0,
-            disk_activity_threshold_bps: u64::MAX,
             window_width: 10_000,
             window_height: 10_000,
         };
         let clamped = clamp_settings(&s);
         assert_eq!(clamped.cpu_threshold_percent, 100.0);
         assert_eq!(clamped.mem_threshold_percent, 0.0);
-        assert_eq!(clamped.disk_activity_threshold_bps, u64::MAX);
         assert_eq!(clamped.window_width, 4096);
         assert_eq!(clamped.window_height, 4096);
     }

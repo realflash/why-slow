@@ -3,14 +3,50 @@ use crate::core::model::{AppAllocation, ProcessCategory, ProcessInfo};
 /// Categorise a process using stored allocations first, then fall back to
 /// the definition-based rules.
 pub fn categorize(proc: &ProcessInfo, allocations: &[AppAllocation], os: &str) -> ProcessCategory {
-    // 1. Stored allocation override (user or system).
+    // 1. Stored allocation override (user or system). Matches by
+    // launch_identity or by binary name (US-010: one app can have many binaries).
+    let binary_name = binary_name_of(&proc.binary_path);
     for alloc in allocations {
-        if alloc.launch_identity == proc.launch_identity && alloc.os == os {
+        if alloc.os != os {
+            continue;
+        }
+        if alloc.launch_identity == proc.launch_identity
+            || alloc.binaries.iter().any(|b| b == binary_name)
+        {
             return alloc.category;
         }
     }
     // 2. Fall back to definition-based rules.
     categorize_by_definition(proc)
+}
+
+/// File-name portion of a binary path.
+fn binary_name_of(path: &str) -> &str {
+    std::path::Path::new(path)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(path)
+}
+
+/// Resolve the display label for an application: the stored display_name if
+/// set (US-010), otherwise the friendly binary file name.
+pub fn display_label_for(
+    launch_identity: &str,
+    binary_path: &str,
+    allocations: &[AppAllocation],
+    os: &str,
+) -> String {
+    if let Some(alloc) = allocations
+        .iter()
+        .find(|a| a.launch_identity == launch_identity && a.os == os)
+    {
+        if let Some(name) = alloc.display_name.as_deref() {
+            if !name.trim().is_empty() {
+                return name.to_string();
+            }
+        }
+    }
+    binary_name_of(binary_path).to_string()
 }
 
 /// Definition-based rules (from stories.md):
@@ -189,6 +225,7 @@ mod tests {
             display_name: None,
             archived: false,
             merged_into: None,
+            binaries: vec![],
         }];
         assert_eq!(
             categorize(&proc, &allocations, "linux"),
@@ -209,6 +246,7 @@ mod tests {
             display_name: None,
             archived: false,
             merged_into: None,
+            binaries: vec![],
         }];
         // os mismatch → falls back to Background (/opt/)
         assert_eq!(
@@ -287,6 +325,7 @@ mod tests {
             display_name: None,
             archived: false,
             merged_into: None,
+            binaries: vec![],
         }];
         let apps = group_into_apps(&[proc], &allocations, "linux");
         assert_eq!(apps[0].category, ProcessCategory::System);
@@ -296,5 +335,83 @@ mod tests {
     fn group_into_apps_empty_input() {
         let apps = group_into_apps(&[], &[], "linux");
         assert!(apps.is_empty());
+    }
+
+    // --- US-010: application properties affect categorisation/labels ---
+
+    #[test]
+    fn categorize_matches_allocation_by_binary_name() {
+        // An app with multiple binaries: processes whose binary name is in the
+        // app's binaries list inherit the app's category.
+        let alloc = AppAllocation {
+            id: None,
+            launch_identity: "chrome".to_string(),
+            category: ProcessCategory::User,
+            os: "linux".to_string(),
+            normal_ram_mb: None,
+            override_source: OverrideSource::User,
+            display_name: Some("Google Chrome".to_string()),
+            archived: false,
+            merged_into: None,
+            binaries: vec!["chrome".to_string(), "chrome-sandbox".to_string()],
+        };
+        let proc = make_proc(
+            1,
+            "/opt/google/chrome/chrome-sandbox",
+            "chrome-sandbox",
+            false,
+            1.0,
+            0,
+            0,
+            0,
+        );
+        assert_eq!(
+            categorize(&proc, &[alloc.clone()], "linux"),
+            ProcessCategory::User
+        );
+        // Wrong OS doesn't match by binary either.
+        assert_eq!(
+            categorize(&proc, &[alloc.clone()], "windows"),
+            ProcessCategory::Background
+        );
+    }
+
+    #[test]
+    fn display_label_prefers_display_name_then_binary() {
+        let alloc = AppAllocation {
+            id: None,
+            launch_identity: "chrome".to_string(),
+            category: ProcessCategory::User,
+            os: "linux".to_string(),
+            normal_ram_mb: None,
+            override_source: OverrideSource::User,
+            display_name: Some("Google Chrome".to_string()),
+            archived: false,
+            merged_into: None,
+            binaries: vec![],
+        };
+        assert_eq!(
+            display_label_for(
+                "chrome",
+                "/opt/google/chrome/chrome",
+                &[alloc.clone()],
+                "linux"
+            ),
+            "Google Chrome"
+        );
+        // No allocation → binary file name.
+        assert_eq!(
+            display_label_for("firefox", "/usr/bin/firefox", &[], "linux"),
+            "firefox"
+        );
+        // Blank display name falls back to binary name.
+        let blank = AppAllocation {
+            display_name: Some("   ".to_string()),
+            ..alloc
+        };
+        assert_eq!(
+            display_label_for("chrome", "/opt/google/chrome/chrome", &[blank], "linux"),
+            "chrome"
+        );
     }
 }

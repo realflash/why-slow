@@ -19,6 +19,7 @@ impl DefinitionsDb {
                 display_name TEXT,
                 archived INTEGER NOT NULL DEFAULT 0,
                 merged_into TEXT,
+                binaries TEXT,
                 UNIQUE(launch_identity, os)
             );
             CREATE TABLE IF NOT EXISTS settings (
@@ -30,7 +31,8 @@ impl DefinitionsDb {
         let _ = conn.execute_batch(
             "ALTER TABLE app_allocations ADD COLUMN display_name TEXT;
              ALTER TABLE app_allocations ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;
-             ALTER TABLE app_allocations ADD COLUMN merged_into TEXT;",
+             ALTER TABLE app_allocations ADD COLUMN merged_into TEXT;
+             ALTER TABLE app_allocations ADD COLUMN binaries TEXT;",
         );
         Ok(Self { conn })
     }
@@ -38,7 +40,7 @@ impl DefinitionsDb {
     pub fn load_allocations(&self, os: &str) -> Result<Vec<AppAllocation>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, launch_identity, category, os, normal_ram_mb, override_source,
-                    display_name, archived, merged_into
+                    display_name, archived, merged_into, binaries
              FROM app_allocations WHERE os = ?1 AND archived = 0",
         )?;
         let rows = stmt.query_map([os], |row| {
@@ -52,6 +54,7 @@ impl DefinitionsDb {
                 display_name: row.get(6)?,
                 archived: row.get::<_, i32>(7)? != 0,
                 merged_into: row.get(8)?,
+                binaries: parse_binaries(row.get::<_, Option<String>>(9)?.as_deref()),
             })
         })?;
         let mut out = Vec::new();
@@ -64,15 +67,16 @@ impl DefinitionsDb {
     pub fn upsert_allocation(&mut self, alloc: &AppAllocation) -> Result<()> {
         self.conn.execute(
             "INSERT INTO app_allocations (launch_identity, category, os, normal_ram_mb, override_source,
-                    display_name, archived, merged_into)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                    display_name, archived, merged_into, binaries)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
              ON CONFLICT(launch_identity, os) DO UPDATE SET
                 category=excluded.category,
                 normal_ram_mb=excluded.normal_ram_mb,
                 override_source=excluded.override_source,
                 display_name=excluded.display_name,
                 archived=excluded.archived,
-                merged_into=excluded.merged_into",
+                merged_into=excluded.merged_into,
+                binaries=excluded.binaries",
             rusqlite::params![
                 alloc.launch_identity,
                 alloc.category.to_string(),
@@ -82,6 +86,7 @@ impl DefinitionsDb {
                 alloc.display_name,
                 alloc.archived as i32,
                 alloc.merged_into,
+                serialize_binaries(&alloc.binaries),
             ],
         )?;
         Ok(())
@@ -110,6 +115,45 @@ impl DefinitionsDb {
         Ok(())
     }
 
+    /// List application definitions that the given source application can be
+    /// merged into (all other active allocations for this OS), excluding the
+    /// source itself. US-010.
+    pub fn merge_targets(&self, os: &str, source_identity: &str) -> Result<Vec<AppAllocation>> {
+        let mut targets = self.load_allocations(os)?;
+        targets.retain(|a| a.launch_identity != source_identity);
+        Ok(targets)
+    }
+
+    /// Merge the source application into the target application (US-010):
+    /// the two binary lists are combined and stored on the target, and the
+    /// source is archived with merged_into = target for future undo.
+    pub fn merge_applications(
+        &mut self,
+        os: &str,
+        source_identity: &str,
+        target_identity: &str,
+    ) -> Result<()> {
+        if source_identity == target_identity {
+            return Ok(());
+        }
+        let allocations = self.load_allocations(os)?;
+        let source = allocations
+            .iter()
+            .find(|a| a.launch_identity == source_identity);
+        let target = allocations
+            .iter()
+            .find(|a| a.launch_identity == target_identity);
+        let (Some(source), Some(target)) = (source, target) else {
+            return Ok(());
+        };
+        let merged_binaries = merge_binary_lists(&target.binaries, &source.binaries);
+        let mut new_target = target.clone();
+        new_target.binaries = merged_binaries;
+        self.upsert_allocation(&new_target)?;
+        self.archive_allocation(source_identity, os, target_identity)?;
+        Ok(())
+    }
+
     pub fn load_settings(&self) -> Result<Settings> {
         let get = |key: &str| -> Result<Option<String>> {
             let mut stmt = self
@@ -123,13 +167,11 @@ impl DefinitionsDb {
         };
         let cpu = parse_f64(get("cpu_threshold_percent")?, 85.0);
         let mem = parse_f64(get("mem_threshold_percent")?, 90.0);
-        let disk = parse_u64(get("disk_activity_threshold_bps")?, 50_000_000);
         let width = parse_i32(get("window_width")?, 900);
         let height = parse_i32(get("window_height")?, 600);
         Ok(Settings {
             cpu_threshold_percent: cpu,
             mem_threshold_percent: mem,
-            disk_activity_threshold_bps: disk,
             window_width: width,
             window_height: height,
         })
@@ -152,14 +194,42 @@ impl DefinitionsDb {
             "mem_threshold_percent",
             &settings.mem_threshold_percent.to_string(),
         )?;
-        set(
-            "disk_activity_threshold_bps",
-            &settings.disk_activity_threshold_bps.to_string(),
-        )?;
         set("window_width", &settings.window_width.to_string())?;
         set("window_height", &settings.window_height.to_string())?;
         Ok(())
     }
+}
+
+/// Parse a stored newline-separated binary list into a Vec (empty on None).
+fn parse_binaries(raw: Option<&str>) -> Vec<String> {
+    raw.map(|s| {
+        s.lines()
+            .map(|l| l.trim())
+            .filter(|l| !l.is_empty())
+            .map(|l| l.to_string())
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
+/// Serialise a binary list for storage (newline separated).
+fn serialize_binaries(binaries: &[String]) -> String {
+    binaries.join("\n")
+}
+
+/// Merge two binary lists, deduplicating while preserving order.
+pub fn merge_binary_lists(target: &[String], source: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for b in target.iter().chain(source.iter()) {
+        let b = b.trim();
+        if b.is_empty() {
+            continue;
+        }
+        if !out.iter().any(|existing| existing == b) {
+            out.push(b.to_string());
+        }
+    }
+    out
 }
 
 fn parse_category(s: &str) -> Result<ProcessCategory> {
@@ -231,6 +301,7 @@ mod tests {
             display_name: None,
             archived: false,
             merged_into: None,
+            binaries: vec![],
         }
     }
 
@@ -278,6 +349,7 @@ mod tests {
             display_name: None,
             archived: false,
             merged_into: None,
+            binaries: vec![],
         })
         .expect("upsert linux");
         db.upsert_allocation(&AppAllocation {
@@ -290,6 +362,7 @@ mod tests {
             display_name: None,
             archived: false,
             merged_into: None,
+            binaries: vec![],
         })
         .expect("upsert windows");
         let linux_allocs = db.load_allocations("linux").expect("load linux");
@@ -316,6 +389,7 @@ mod tests {
             display_name: None,
             archived: false,
             merged_into: None,
+            binaries: vec![],
         })
         .expect("upsert 1");
         db.upsert_allocation(&AppAllocation {
@@ -328,6 +402,7 @@ mod tests {
             display_name: None,
             archived: false,
             merged_into: None,
+            binaries: vec![],
         })
         .expect("upsert 2");
         let loaded = db.load_allocations("linux").expect("load");
@@ -346,7 +421,6 @@ mod tests {
         let settings = db.load_settings().expect("load settings");
         assert_eq!(settings.cpu_threshold_percent, 85.0);
         assert_eq!(settings.mem_threshold_percent, 90.0);
-        assert_eq!(settings.disk_activity_threshold_bps, 50_000_000);
         assert_eq!(settings.window_width, 900);
         assert_eq!(settings.window_height, 600);
         let _ = std::fs::remove_file(&path);
@@ -360,7 +434,6 @@ mod tests {
         let settings = Settings {
             cpu_threshold_percent: 70.0,
             mem_threshold_percent: 80.0,
-            disk_activity_threshold_bps: 10_000_000,
             window_width: 1024,
             window_height: 768,
         };
@@ -368,7 +441,6 @@ mod tests {
         let loaded = db.load_settings().expect("load settings");
         assert_eq!(loaded.cpu_threshold_percent, 70.0);
         assert_eq!(loaded.mem_threshold_percent, 80.0);
-        assert_eq!(loaded.disk_activity_threshold_bps, 10_000_000);
         assert_eq!(loaded.window_width, 1024);
         assert_eq!(loaded.window_height, 768);
         let _ = std::fs::remove_file(&path);
@@ -382,7 +454,6 @@ mod tests {
         let s1 = Settings {
             cpu_threshold_percent: 50.0,
             mem_threshold_percent: 50.0,
-            disk_activity_threshold_bps: 1,
             window_width: 100,
             window_height: 100,
         };
@@ -390,7 +461,6 @@ mod tests {
         let s2 = Settings {
             cpu_threshold_percent: 99.0,
             mem_threshold_percent: 99.0,
-            disk_activity_threshold_bps: 2,
             window_width: 200,
             window_height: 200,
         };
@@ -398,7 +468,6 @@ mod tests {
         let loaded = db.load_settings().expect("load");
         assert_eq!(loaded.cpu_threshold_percent, 99.0);
         assert_eq!(loaded.mem_threshold_percent, 99.0);
-        assert_eq!(loaded.disk_activity_threshold_bps, 2);
         assert_eq!(loaded.window_width, 200);
         assert_eq!(loaded.window_height, 200);
         let _ = std::fs::remove_file(&path);
@@ -424,9 +493,118 @@ mod tests {
             display_name: None,
             archived: false,
             merged_into: None,
+            binaries: vec![],
         })
         .expect("upsert windows");
         assert_eq!(db.load_allocations("windows").expect("load").len(), 1);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    // --- US-010: application properties ---
+
+    #[test]
+    fn binaries_and_display_name_round_trip() {
+        let path = temp_db_path("binaries_roundtrip");
+        let _ = std::fs::remove_file(&path);
+        let mut db = DefinitionsDb::open(&path).expect("open db");
+        let mut alloc = test_alloc();
+        alloc.display_name = Some("Mozilla Firefox".to_string());
+        alloc.binaries = vec!["firefox".to_string(), "firefox-bin".to_string()];
+        db.upsert_allocation(&alloc).expect("upsert");
+        let loaded = db.load_allocations("linux").expect("load");
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].display_name.as_deref(), Some("Mozilla Firefox"));
+        assert_eq!(loaded[0].binaries, vec!["firefox", "firefox-bin"]);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn merge_binary_lists_deduplicates_preserving_order() {
+        let target = vec!["chrome".to_string(), "chrome-sandbox".to_string()];
+        let source = vec!["chromium".to_string(), "chrome".to_string()];
+        assert_eq!(
+            merge_binary_lists(&target, &source),
+            vec!["chrome", "chrome-sandbox", "chromium"]
+        );
+    }
+
+    #[test]
+    fn merge_targets_excludes_source_and_archived() {
+        let path = temp_db_path("merge_targets");
+        let _ = std::fs::remove_file(&path);
+        let mut db = DefinitionsDb::open(&path).expect("open db");
+        let mut a = test_alloc();
+        a.launch_identity = "source".to_string();
+        db.upsert_allocation(&a).expect("upsert source");
+        let mut b = test_alloc();
+        b.launch_identity = "target1".to_string();
+        db.upsert_allocation(&b).expect("upsert target1");
+        let mut c = test_alloc();
+        c.launch_identity = "archived".to_string();
+        c.archived = true;
+        db.upsert_allocation(&c).expect("upsert archived");
+        let targets = db.merge_targets("linux", "source").expect("targets");
+        let ids: Vec<_> = targets.iter().map(|t| t.launch_identity.clone()).collect();
+        assert_eq!(ids, vec!["target1"]);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn merge_applications_merges_binaries_and_archives_source() {
+        let path = temp_db_path("merge_apps");
+        let _ = std::fs::remove_file(&path);
+        let mut db = DefinitionsDb::open(&path).expect("open db");
+
+        let mut source = test_alloc();
+        source.launch_identity = "chromium".to_string();
+        source.binaries = vec!["chromium".to_string(), "chrome-child".to_string()];
+        db.upsert_allocation(&source).expect("upsert source");
+
+        let mut target = test_alloc();
+        target.launch_identity = "chrome".to_string();
+        target.binaries = vec!["chrome".to_string()];
+        db.upsert_allocation(&target).expect("upsert target");
+
+        db.merge_applications("linux", "chromium", "chrome")
+            .expect("merge");
+
+        let active = db.load_allocations("linux").expect("load");
+        assert_eq!(active.len(), 1, "source should be archived (excluded)");
+        assert_eq!(active[0].launch_identity, "chrome");
+        assert_eq!(
+            active[0].binaries,
+            vec!["chrome", "chromium", "chrome-child"]
+        );
+
+        // Source archived with merged_into recorded for undo.
+        let archived: (i64, Option<String>) = db
+            .conn
+            .query_row(
+                "SELECT archived, merged_into FROM app_allocations WHERE launch_identity = 'chromium'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .expect("query archived");
+        assert_eq!(archived.0, 1);
+        assert_eq!(archived.1.as_deref(), Some("chrome"));
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn merge_applications_self_merge_is_noop() {
+        let path = temp_db_path("merge_self");
+        let _ = std::fs::remove_file(&path);
+        let mut db = DefinitionsDb::open(&path).expect("open db");
+        let mut a = test_alloc();
+        a.launch_identity = "solo".to_string();
+        a.binaries = vec!["solo".to_string()];
+        db.upsert_allocation(&a).expect("upsert");
+        db.merge_applications("linux", "solo", "solo")
+            .expect("noop merge");
+        let active = db.load_allocations("linux").expect("load");
+        assert_eq!(active.len(), 1);
+        assert!(!active[0].archived);
         let _ = std::fs::remove_file(&path);
     }
 }

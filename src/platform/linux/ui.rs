@@ -1,7 +1,5 @@
 use crate::core::db::DefinitionsDb;
-use crate::core::model::{
-    warning_message, AlertState, PieChartData, ProcessCategory, Settings, Smoother,
-};
+use crate::core::model::{AlertState, PieChartData, ProcessCategory, Settings, Smoother};
 use crate::platform::linux::proc::ProcessScanner;
 use gdk4 as gdk;
 use gtk4::{prelude::*, Application, ApplicationWindow, DrawingArea, GestureClick};
@@ -254,7 +252,19 @@ fn build_ui(app: &Application, state: Rc<RefCell<AppState>>) {
     charts_box.append(&processor);
     charts_box.append(&memory);
     charts_box.append(&storage);
+    // Startup "Looking..." state (US-006): shown before the first moving-average
+    // sample exists, in place of the pie charts.
+    charts_box.set_visible(false);
     box_.append(&charts_box);
+
+    let looking_label = gtk4::Label::builder()
+        .label("Looking...")
+        .halign(gtk4::Align::Center)
+        .valign(gtk4::Align::Center)
+        .hexpand(true)
+        .vexpand(true)
+        .build();
+    box_.append(&looking_label);
 
     // Close/return button for drilldown view (hidden by default).
     let close_drill_btn = gtk4::Button::with_label("Return to all charts");
@@ -297,6 +307,8 @@ fn build_ui(app: &Application, state: Rc<RefCell<AppState>>) {
     let wp_r = warn_processor.clone();
     let wm_r = warn_memory.clone();
     let ws_r = warn_storage.clone();
+    let charts_box_r = charts_box.clone();
+    let looking_r = looking_label.clone();
 
     glib::timeout_add_seconds_local(2, move || {
         let mut state = state_r.borrow_mut();
@@ -309,9 +321,20 @@ fn build_ui(app: &Application, state: Rc<RefCell<AppState>>) {
                 update_warn(&ws_r, &charts[2]);
             }
         }
+        // Startup Looking... state (US-006): show only once a first moving
+        // average exists for every chart.
+        let looking = {
+            let charts = state.charts.borrow();
+            is_looking(&charts)
+        };
         // Update drilldown visibility regardless of pause state.
         let target = state.drilldown_target.borrow().clone();
         drop(state);
+        charts_box_r.set_visible(!looking);
+        looking_r.set_visible(looking);
+        if looking {
+            return glib::ControlFlow::Continue;
+        }
         processor_col.set_visible(target.as_ref().map_or(true, |t| t == "Processor"));
         memory_col.set_visible(target.as_ref().map_or(true, |t| t == "Memory"));
         storage_col.set_visible(target.as_ref().map_or(true, |t| t == "Storage"));
@@ -392,7 +415,8 @@ fn hide_menu_button_arrow(mb: &gtk4::MenuButton) {
     walk(w);
 }
 
-fn drawing_area_of(column: &gtk4::Box) -> DrawingArea {    let mut child = column.first_child();
+fn drawing_area_of(column: &gtk4::Box) -> DrawingArea {
+    let mut child = column.first_child();
     while let Some(w) = child {
         if let Ok(area) = w.clone().downcast::<DrawingArea>() {
             return area;
@@ -425,18 +449,61 @@ fn make_chart_column(title: &str, description: &str, state: Rc<RefCell<AppState>
         }
     });
 
-    // Click (left or right) on the pie toggles drilldown view for this chart.
+    // Click (left or right): at top level toggles drilldown for this chart;
+    // in drill-down, clicking a segment opens the Application properties
+    // window (US-010) while clicking elsewhere (or the chart again) returns
+    // to the three-pie view.
     let click_state = state.clone();
     let click_title = title_s.clone();
+    let click_area = area.clone();
     let click = GestureClick::new();
-    click.connect_pressed(move |_gesture, _n_press, _x, _y| {
+    click.connect_pressed(move |_gesture, _n_press, x, y| {
+        let width = click_area.width() as f64;
+        let height = click_area.height() as f64;
         let mut state = click_state.borrow_mut();
-        let current = state.drilldown_target.borrow().clone();
-        *state.drilldown_target.borrow_mut() = if current.as_ref() == Some(&click_title) {
-            None
+        let in_drilldown = state.drilldown_target.borrow().as_deref() == Some(click_title.as_str());
+        if in_drilldown {
+            // Try to hit a segment and open its application properties.
+            let hit = {
+                let charts = state.charts.borrow();
+                charts
+                    .iter()
+                    .find(|c| c.title == click_title)
+                    .and_then(|chart| segment_at_position(chart, x, y, width, height))
+                    .map(|idx| {
+                        charts
+                            .iter()
+                            .find(|c| c.title == click_title)
+                            .and_then(|c| c.segments.get(idx))
+                            .map(|s| s.name.clone())
+                    })
+                    .flatten()
+            };
+            if let Some(seg_name) = hit {
+                let identity = state
+                    .segment_identities
+                    .borrow()
+                    .get(&(click_title.clone(), seg_name))
+                    .cloned();
+                if let Some(identity) = identity {
+                    // Open the Application properties window for this app.
+                    let state_rc = click_state.clone();
+                    drop(state);
+                    show_application_properties(&state_rc, &identity);
+                    return;
+                }
+            }
+            // Clicking empty space / non-app segment returns to the main view.
+            *state.drilldown_target.borrow_mut() = toggle_drilldown(
+                state.drilldown_target.borrow().clone().as_deref(),
+                &click_title,
+            );
         } else {
-            Some(click_title.clone())
-        };
+            *state.drilldown_target.borrow_mut() = toggle_drilldown(
+                state.drilldown_target.borrow().clone().as_deref(),
+                &click_title,
+            );
+        }
     });
     area.add_controller(click);
 
@@ -475,6 +542,24 @@ fn make_chart_column(title: &str, description: &str, state: Rc<RefCell<AppState>
     column
 }
 
+/// Build the bold warning markup for a chart, or None if there is nothing to
+/// show. Swap activity on Storage points the user at the Memory chart.
+fn warn_markup(chart: &PieChartData) -> Option<String> {
+    if let Some(note) = &chart.swap_note {
+        return Some(format!(
+            "<span color=\"red\" weight=\"bold\">{}</span>",
+            note
+        ));
+    }
+    if let Some(msg) = crate::core::model::segment_warning(chart) {
+        return Some(format!(
+            "<span color=\"red\" weight=\"bold\">{}</span>",
+            msg
+        ));
+    }
+    None
+}
+
 fn make_warn_label(title: &str, state: Rc<RefCell<AppState>>) -> gtk4::Label {
     let label = gtk4::Label::builder()
         .label("")
@@ -488,19 +573,15 @@ fn make_warn_label(title: &str, state: Rc<RefCell<AppState>>) -> gtk4::Label {
     glib::timeout_add_seconds_local(2, move || {
         let state = state_c.borrow();
         let charts = state.charts.borrow();
-        let chart = charts.iter().find(|c| c.title == title_s);
-        let busy = chart.map_or(false, |c| c.alert_state.is_busy());
+        let markup = charts
+            .iter()
+            .find(|c| c.title == title_s)
+            .and_then(warn_markup);
         drop(charts);
         drop(state);
-        if busy {
-            if let Some(msg) = warning_message(&title_s) {
-                label_clone.set_markup(&format!(
-                    "<span color=\"red\" weight=\"bold\">{}</span>",
-                    msg
-                ));
-            }
-        } else {
-            label_clone.set_label("");
+        match markup {
+            Some(m) => label_clone.set_markup(&m),
+            None => label_clone.set_label(""),
         }
         glib::ControlFlow::Continue
     });
@@ -508,16 +589,25 @@ fn make_warn_label(title: &str, state: Rc<RefCell<AppState>>) -> gtk4::Label {
 }
 
 fn update_warn(label: &gtk4::Label, chart: &PieChartData) {
-    if chart.alert_state.is_busy() {
-        if let Some(msg) = warning_message(&chart.title) {
-            label.set_markup(&format!(
-                "<span color=\"red\" weight=\"bold\">{}</span>",
-                msg
-            ));
-        }
-    } else {
-        label.set_label("");
+    match warn_markup(chart) {
+        Some(m) => label.set_markup(&m),
+        None => label.set_label(""),
     }
+}
+
+/// Toggle the drilldown target: clicking the currently expanded chart (or
+/// any chart while expanded) returns to the three-pie view; otherwise the
+/// clicked chart becomes the drilldown target (US-008).
+pub fn toggle_drilldown(current: Option<&str>, clicked: &str) -> Option<String> {
+    match current {
+        Some(t) if t == clicked => None,
+        _ => Some(clicked.to_string()),
+    }
+}
+
+/// True while any chart still lacks its first moving-average sample (US-006).
+pub fn is_looking(charts: &[PieChartData]) -> bool {
+    charts.is_empty() || charts.iter().any(|c| c.smoothed_percent.is_none())
 }
 
 fn rebuild_charts(state: &mut AppState) {
@@ -558,7 +648,13 @@ fn rebuild_charts(state: &mut AppState) {
     for proc in &processes {
         let cat = categorize(proc, &allocations, &state.os);
         let disk = proc.disk_read_bytes_per_sec + proc.disk_write_bytes_per_sec;
-        let app_name = app_label(&proc.binary_path);
+        // US-010: user-editable display name overrides the binary label.
+        let app_name = crate::core::categorize::display_label_for(
+            &proc.launch_identity,
+            &proc.binary_path,
+            &allocations,
+            &state.os,
+        );
         match cat {
             crate::core::model::ProcessCategory::System => {
                 sys_cpu += proc.cpu_percent;
@@ -603,6 +699,20 @@ fn rebuild_charts(state: &mut AppState) {
         .iter()
         .map(|(_, n, c, _, _)| (n.clone(), *c))
         .collect();
+    // Smooth each user application's CPU over time so a single-app-pinned-core
+    // ("possibly stuck") detection is based on sustained usage, not one blip.
+    let smoothed_user_proc: Vec<(String, f64)> = {
+        let mut sm = state.smoothers.borrow_mut();
+        user_proc
+            .iter()
+            .map(|(name, cpu)| {
+                let key = format!("Processor:{name}");
+                let smoother = sm.entry(key).or_insert_with(|| Smoother::new(5));
+                let smoothed = smoother.push(*cpu).unwrap_or(*cpu);
+                (name.clone(), smoothed)
+            })
+            .collect()
+    };
     // Memory is expressed as a percentage of total system RAM.
     let user_mem: Vec<(String, f64, u64)> = user_apps
         .iter()
@@ -627,11 +737,13 @@ fn rebuild_charts(state: &mut AppState) {
     charts.push(PieChartData {
         title: "Processor".into(),
         description: "Does the work your applications request. Apps share processors.".into(),
-        segments: build_segments(&user_proc, sys_cpu, bg_cpu, total_cpu),
+        segments: build_segments(&smoothed_user_proc, sys_cpu, bg_cpu, total_cpu),
         total: 100.0,
         used_percent: total_cpu,
         smoothed_percent: None,
         alert_state: AlertState::Normal,
+        swap_note: None,
+        alert_segment: None,
     });
     // Show what fraction of physical RAM is in use. Summing per-process RSS
     // double-counts shared pages and can exceed physical RAM, so use the
@@ -650,20 +762,36 @@ fn rebuild_charts(state: &mut AppState) {
         used_percent: mem_used_pct,
         smoothed_percent: None,
         alert_state: AlertState::Normal,
+        swap_note: None,
+        alert_segment: None,
     });
+    // Storage (US-003): pie 100% = auto-determined saturation threshold.
+    // Unattributable disk activity (kernel I/O not seen in /proc/<pid>/io)
+    // becomes the System segment; total usage is the higher of per-process
+    // I/O and /proc/diskstats. Swap activity is excluded from the busy
+    // determination and points the user at the Memory chart instead.
+    let storage = compose_storage(
+        total_disk_bps,
+        state.scanner.diskstats_bps(),
+        state.scanner.swap_bps(),
+        sys_disk,
+        state.scanner.disk_saturation_bps().max(1),
+    );
     charts.push(PieChartData {
         title: "Storage".into(),
         description: "How busy your storage devices are saving and loading data. Apps share storage device(s).".into(),
         segments: build_disk_segments(
             &user_disk,
-            sys_disk as f64,
+            storage.sys_bps as f64,
             bg_disk as f64,
-            total_disk_bps as f64,
+            storage.threshold_bps as f64,
         ),
-        total: total_disk_bps as f64,
-        used_percent: total_disk_bps as f64,
+        total: storage.threshold_bps as f64,
+        used_percent: storage.used_bps as f64,
         smoothed_percent: None,
         alert_state: AlertState::Normal,
+        swap_note: storage.swap_note,
+        alert_segment: None,
     });
 
     // Smooth each chart's raw used_percent via its moving-average smoother.
@@ -677,13 +805,60 @@ fn rebuild_charts(state: &mut AppState) {
         }
     }
 
-    // Auto-compute disk saturation threshold from system info (US-012).
-    state.settings.borrow_mut().disk_activity_threshold_bps = state.scanner.disk_saturation_bps();
-
+    // Evaluate alerts (Storage uses the auto threshold stored in chart.total).
     evaluate(&mut charts, &state.settings.borrow());
+    // US-001: flag a single application pinned to one core (possibly stuck).
+    {
+        use crate::core::evaluate::evaluate_pinned_processor;
+        let ncpu = crate::platform::linux::proc::num_cpus();
+        if let Some(proc_chart) = charts.iter_mut().find(|c| c.title == "Processor") {
+            evaluate_pinned_processor(proc_chart, ncpu);
+        }
+    }
 
     // Persist segment -> launch_identity mapping for context menu hit-testing.
     *state.segment_identities.borrow_mut() = segment_identities;
+}
+
+/// Determine which pie segment (if any) is under the given coordinates in a
+/// drawing area of the given size. Mirrors `draw_pie_chart` geometry.
+pub fn segment_at_position(
+    chart: &PieChartData,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+) -> Option<usize> {
+    let cx = width / 2.0;
+    let cy = height / 2.0 - 8.0;
+    let radius = width.min(height) * 0.32;
+    let dx = x - cx;
+    let dy = y - cy;
+    if dx * dx + dy * dy > radius * radius {
+        return None;
+    }
+    if chart.total <= 0.0 {
+        return None;
+    }
+    // Angle relative to the top-of-pie start angle (-PI/2), in [0, 2*PI).
+    let mut angle = dy.atan2(dx) + std::f64::consts::PI / 2.0;
+    if angle < 0.0 {
+        angle += 2.0 * std::f64::consts::PI;
+    }
+    let mut acc = 0.0;
+    for (i, seg) in chart.segments.iter().enumerate() {
+        let v = match chart.title.as_str() {
+            "Memory" => seg.mem_percent,
+            "Storage" => seg.disk_activity_bps as f64,
+            _ => seg.cpu_percent,
+        };
+        let sweep = (v / chart.total) * 2.0 * std::f64::consts::PI;
+        if angle >= acc && angle < acc + sweep {
+            return Some(i);
+        }
+        acc += sweep;
+    }
+    None
 }
 
 /// Friendly app label: the executable's file name.
@@ -773,47 +948,96 @@ pub fn build_mem_segments(
     out
 }
 
+/// Computed storage-chart values per US-003.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StorageSummary {
+    /// System-attributed disk bytes/sec (classified system processes plus
+    /// unattributable kernel/diskstats I/O).
+    pub sys_bps: u64,
+    /// Total disk usage for the chart (the higher of per-process I/O and
+    /// /proc/diskstats, excluding swap-related activity).
+    pub used_bps: u64,
+    /// Unattributable I/O that was classified as System.
+    pub unattributable_bps: u64,
+    /// Swap-related activity excluded from the busy determination.
+    pub swap_excluded_bps: u64,
+    /// The auto-determined saturation threshold (pie 100%).
+    pub threshold_bps: u64,
+    /// Note pointing the user at the Memory chart when swapping is detected.
+    pub swap_note: Option<String>,
+}
+
+/// Compose the Storage pie values from per-process I/O, system diskstats,
+/// swap activity, the System-process I/O total, and the saturation threshold.
+pub fn compose_storage(
+    pid_disk_bps: u64,
+    diskstats_bps: u64,
+    swap_bps: u64,
+    sys_process_bps: u64,
+    threshold_bps: u64,
+) -> StorageSummary {
+    // Unattributable = disk activity seen in /proc/diskstats but not in any
+    // process's /proc/<pid>/io (kernel readahead, metadata, kernel threads).
+    let unattributable = diskstats_bps.saturating_sub(pid_disk_bps);
+    // Exclude swap-related activity from the busy determination.
+    let swap_excluded = swap_bps.min(unattributable);
+    let effective_unattributable = unattributable.saturating_sub(swap_excluded);
+    // The System segment includes unattributable I/O.
+    let sys_bps = sys_process_bps.saturating_add(effective_unattributable);
+    // Higher of the two sources: pid I/O + any excess unattributable I/O.
+    let used_bps = pid_disk_bps.saturating_add(effective_unattributable);
+    let swap_note = if swap_excluded > 0 {
+        Some("Memory is being swapped to disk. See the Memory chart for the cause.".to_string())
+    } else {
+        None
+    };
+    StorageSummary {
+        sys_bps,
+        used_bps,
+        unattributable_bps: unattributable,
+        swap_excluded_bps: swap_excluded,
+        threshold_bps,
+        swap_note,
+    }
+}
+
 pub fn build_disk_segments(
     user: &[(String, u64)],
     sys: f64,
     bg: f64,
     total: f64,
 ) -> Vec<crate::core::model::Segment> {
+    // Segment values are stored as raw bytes/sec; the pie is normalised to
+    // `total` (the system saturation threshold) by the renderer, so empty
+    // space is spare disk bandwidth.
     let mut out = Vec::new();
     if total > 0.0 {
         if sys > 0.0 {
-            let pct = (sys / total) * 100.0;
             out.push(make_seg(
                 "System",
                 crate::core::model::ProcessCategory::System,
                 0.0,
                 0.0,
-                pct as u64,
+                sys as u64,
             ));
         }
         if bg > 0.0 {
-            let pct = (bg / total) * 100.0;
             out.push(make_seg(
                 "Background processes",
                 crate::core::model::ProcessCategory::Background,
                 0.0,
                 0.0,
-                pct as u64,
+                bg as u64,
             ));
         }
     }
     for (name, bps) in user {
-        let pct = if total > 0.0 {
-            (*bps as f64 / total) * 100.0
-        } else {
-            0.0
-        };
         out.push(make_seg(
             name,
             crate::core::model::ProcessCategory::User,
             0.0,
             0.0,
-            pct as u64,
+            *bps,
         ));
     }
     out
@@ -858,23 +1082,26 @@ fn draw_pie_chart(cr: &cairo::Context, width: f64, height: f64, chart: &PieChart
     }
 
     let mut start_angle = -std::f64::consts::PI / 2.0;
-    // When chart is alerted, color the largest segment red (the problem segment).
+    // When chart is alerted, color the problem segment red: the specific
+    // alerted segment if known (e.g. a pinned/stuck app), else the largest.
     let alerted = chart.alert_state.is_busy();
     let max_idx = if alerted {
-        chart
-            .segments
-            .iter()
-            .enumerate()
-            .map(|(i, s)| {
-                let v = match chart.title.as_str() {
-                    "Memory" => s.mem_percent,
-                    "Storage" => s.disk_activity_bps as f64,
-                    _ => s.cpu_percent,
-                };
-                (i, v)
-            })
-            .max_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
-            .map(|(i, _)| i)
+        chart.alert_segment.or_else(|| {
+            chart
+                .segments
+                .iter()
+                .enumerate()
+                .map(|(i, s)| {
+                    let v = match chart.title.as_str() {
+                        "Memory" => s.mem_percent,
+                        "Storage" => s.disk_activity_bps as f64,
+                        _ => s.cpu_percent,
+                    };
+                    (i, v)
+                })
+                .max_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
+                .map(|(i, _)| i)
+        })
     } else {
         None
     };
@@ -1099,6 +1326,7 @@ fn show_allocation_manager(state: &Rc<RefCell<AppState>>) {
                     display_name: None,
                     archived: false,
                     merged_into: None,
+                    binaries: vec![],
                 });
                 rebuild_charts(&mut *st);
             });
@@ -1128,6 +1356,288 @@ fn show_allocation_manager(state: &Rc<RefCell<AppState>>) {
         dlg_close.close();
     });
     content.append(&close_btn);
+
+    dialog.present();
+}
+
+/// Show the Application properties window for an application (US-010):
+/// editable display name, category drop-down, binary list (add/edit/delete),
+/// Merge, Save, and Cancel.
+fn show_application_properties(state: &Rc<RefCell<AppState>>, launch_identity: &str) {
+    let os = state.borrow().os.clone();
+    let allocations = state.borrow().db.load_allocations(&os).unwrap_or_default();
+    let existing = allocations
+        .iter()
+        .find(|a| a.launch_identity == launch_identity)
+        .cloned();
+
+    let initial_name = existing
+        .as_ref()
+        .and_then(|a| a.display_name.clone())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| launch_identity.to_string());
+    let initial_category = existing
+        .as_ref()
+        .map(|a| a.category)
+        .unwrap_or(ProcessCategory::User);
+    let initial_binaries = existing
+        .as_ref()
+        .map(|a| a.binaries.clone())
+        .unwrap_or_default();
+
+    let dialog = gtk4::Dialog::builder()
+        .title(format!("Application properties: {}", initial_name))
+        .modal(true)
+        .destroy_with_parent(true)
+        .default_width(520)
+        .default_height(420)
+        .build();
+    let content = dialog.content_area();
+    content.set_margin_top(12);
+    content.set_margin_bottom(12);
+    content.set_margin_start(12);
+    content.set_margin_end(12);
+    content.set_spacing(8);
+
+    // Display name.
+    let name_row = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Horizontal)
+        .spacing(8)
+        .build();
+    let name_lbl = gtk4::Label::builder()
+        .label("Display name:")
+        .halign(gtk4::Align::Start)
+        .width_chars(16)
+        .build();
+    let name_entry = gtk4::Entry::builder()
+        .text(&initial_name)
+        .hexpand(true)
+        .build();
+    name_row.append(&name_lbl);
+    name_row.append(&name_entry);
+    content.append(&name_row);
+
+    // Category drop-down.
+    let cat_row = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Horizontal)
+        .spacing(8)
+        .build();
+    let cat_lbl = gtk4::Label::builder()
+        .label("Category:")
+        .halign(gtk4::Align::Start)
+        .width_chars(16)
+        .build();
+    let cat_dd = gtk4::DropDown::from_strings(&["User", "Background", "System"]);
+    let cat_pos = match initial_category {
+        ProcessCategory::User => 0,
+        ProcessCategory::Background => 1,
+        ProcessCategory::System => 2,
+    };
+    cat_dd.set_selected(cat_pos);
+    cat_row.append(&cat_lbl);
+    cat_row.append(&cat_dd);
+    content.append(&cat_row);
+
+    // Binary list.
+    let bin_lbl = gtk4::Label::builder()
+        .label("Binaries that form this application:")
+        .halign(gtk4::Align::Start)
+        .build();
+    content.append(&bin_lbl);
+
+    let binaries_box = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .spacing(4)
+        .build();
+    content.append(&binaries_box);
+
+    fn add_binary_row(binaries_box: &gtk4::Box, text: &str) {
+        let row = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Horizontal)
+            .spacing(6)
+            .build();
+        let entry = gtk4::Entry::builder().text(text).hexpand(true).build();
+        let remove = gtk4::Button::with_label("Remove");
+        let row_clone = row.clone();
+        remove.connect_clicked(move |_| {
+            if let Some(parent) = row_clone.parent() {
+                if let Ok(parent_box) = parent.downcast::<gtk4::Box>() {
+                    parent_box.remove(&row_clone);
+                }
+            }
+        });
+        row.append(&entry);
+        row.append(&remove);
+        binaries_box.append(&row);
+    }
+    for b in &initial_binaries {
+        add_binary_row(&binaries_box, b);
+    }
+    let add_bin_btn = gtk4::Button::with_label("Add binary");
+    let binaries_box_add = binaries_box.clone();
+    add_bin_btn.connect_clicked(move |_| {
+        add_binary_row(&binaries_box_add, "");
+    });
+    content.append(&add_bin_btn);
+
+    // Buttons: Merge..., Cancel, Save.
+    let btn_box = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Horizontal)
+        .spacing(8)
+        .halign(gtk4::Align::End)
+        .build();
+
+    let merge_btn = gtk4::Button::with_label("Merge…");
+    let merge_state = state.clone();
+    let merge_identity = launch_identity.to_string();
+    let merge_dialog = dialog.clone();
+    merge_btn.connect_clicked(move |_| {
+        close_dialog(&merge_dialog);
+        show_merge_targets_dialog(&merge_state, &merge_identity);
+    });
+    btn_box.append(&merge_btn);
+
+    let cancel_btn = gtk4::Button::with_label("Cancel");
+    let cancel_dialog = dialog.clone();
+    cancel_btn.connect_clicked(move |_| {
+        close_dialog(&cancel_dialog);
+    });
+    btn_box.append(&cancel_btn);
+
+    let save_btn = gtk4::Button::with_label("Save");
+    save_btn.add_css_class("suggested-action");
+    let save_state = state.clone();
+    let save_dialog = dialog.clone();
+    let save_identity = launch_identity.to_string();
+    let save_os = os.clone();
+    save_btn.connect_clicked(move |_| {
+        let name = name_entry.text().to_string();
+        let category = match cat_dd.selected() {
+            1 => ProcessCategory::Background,
+            2 => ProcessCategory::System,
+            _ => ProcessCategory::User,
+        };
+        // Collect binary entries from the binaries box rows.
+        let mut binaries: Vec<String> = Vec::new();
+        let mut row = binaries_box.first_child();
+        while let Some(widget) = row {
+            if let Ok(row_box) = widget.clone().downcast::<gtk4::Box>() {
+                if let Some(entry) = row_box.first_child() {
+                    if let Ok(entry) = entry.downcast::<gtk4::Entry>() {
+                        let val = entry.text().trim().to_string();
+                        if !val.is_empty() {
+                            binaries.push(val);
+                        }
+                    }
+                }
+            }
+            row = widget.next_sibling();
+        }
+        let mut st = save_state.borrow_mut();
+        let _ = st.db.upsert_allocation(&crate::core::model::AppAllocation {
+            id: None,
+            launch_identity: save_identity.clone(),
+            category,
+            os: save_os.clone(),
+            normal_ram_mb: existing.as_ref().and_then(|a| a.normal_ram_mb),
+            override_source: crate::core::model::OverrideSource::User,
+            display_name: if name.trim().is_empty() {
+                None
+            } else {
+                Some(name)
+            },
+            archived: false,
+            merged_into: None,
+            binaries,
+        });
+        rebuild_charts(&mut *st);
+        drop(st);
+        close_dialog(&save_dialog);
+    });
+    btn_box.append(&save_btn);
+    content.append(&btn_box);
+
+    dialog.present();
+}
+
+/// Close a Dialog (gtk4::Dialog has close()).
+fn close_dialog(dialog: &gtk4::Dialog) {
+    dialog.close();
+}
+
+/// Merge target selection dialog (US-010): presents the other application
+/// definitions; selecting one merges the source app into it.
+fn show_merge_targets_dialog(state: &Rc<RefCell<AppState>>, source_identity: &str) {
+    let os = state.borrow().os.clone();
+    let targets = state
+        .borrow()
+        .db
+        .merge_targets(&os, source_identity)
+        .unwrap_or_default();
+
+    let dialog = gtk4::Dialog::builder()
+        .title(format!("Merge {} into…", source_identity))
+        .modal(true)
+        .destroy_with_parent(true)
+        .default_width(420)
+        .default_height(360)
+        .build();
+    let content = dialog.content_area();
+    content.set_margin_top(12);
+    content.set_margin_bottom(12);
+    content.set_margin_start(12);
+    content.set_margin_end(12);
+    content.set_spacing(8);
+
+    let hint = gtk4::Label::builder()
+        .label("Select the application to merge into. Its binary list will include this app's binaries.")
+        .halign(gtk4::Align::Start)
+        .wrap(true)
+        .build();
+    content.append(&hint);
+
+    let list_box = gtk4::ListBox::builder()
+        .selection_mode(gtk4::SelectionMode::None)
+        .build();
+    if targets.is_empty() {
+        let empty = gtk4::Label::builder()
+            .label("No other applications to merge into.")
+            .halign(gtk4::Align::Start)
+            .build();
+        content.append(&empty);
+    }
+    for target in targets {
+        let label = target
+            .display_name
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| target.launch_identity.clone());
+        let btn = gtk4::Button::with_label(&label);
+        btn.set_halign(gtk4::Align::Fill);
+        let st = state.clone();
+        let source = source_identity.to_string();
+        let target_id = target.launch_identity.clone();
+        let os_c = os.clone();
+        let dlg = dialog.clone();
+        btn.connect_clicked(move |_| {
+            {
+                let mut state = st.borrow_mut();
+                let _ = state.db.merge_applications(&os_c, &source, &target_id);
+                rebuild_charts(&mut *state);
+            }
+            close_dialog(&dlg);
+        });
+        list_box.append(&btn);
+    }
+    content.append(&list_box);
+
+    let cancel_btn = gtk4::Button::with_label("Cancel");
+    cancel_btn.set_halign(gtk4::Align::End);
+    let dlg_c = dialog.clone();
+    cancel_btn.connect_clicked(move |_| {
+        close_dialog(&dlg_c);
+    });
+    content.append(&cancel_btn);
 
     dialog.present();
 }
@@ -1212,7 +1722,6 @@ fn show_settings_dialog(state: &Rc<RefCell<AppState>>) {
         let new_settings = crate::core::model::clamp_settings(&Settings {
             cpu_threshold_percent: cpu,
             mem_threshold_percent: mem,
-            disk_activity_threshold_bps: current.disk_activity_threshold_bps,
             window_width: current.window_width,
             window_height: current.window_height,
         });
@@ -1347,27 +1856,25 @@ mod tests {
     }
 
     #[test]
-    fn build_disk_segments_normalizes_to_percentages() {
+    fn build_disk_segments_keeps_raw_byte_rates() {
         let user = vec![("firefox".to_string(), 3000)];
         let segs = build_disk_segments(&user, 1000.0, 1000.0, 5000.0);
-        // System: 1000/5000 * 100 = 20%
-        // Background: 1000/5000 * 100 = 20%
-        // User: 3000/5000 * 100 = 60%
+        // Raw bps preserved; the renderer divides by chart.total (threshold).
         let system = segs
             .iter()
             .find(|s| s.category == ProcessCategory::System)
             .unwrap();
-        assert!((system.disk_activity_bps as f64 - 20.0).abs() < 0.01);
+        assert_eq!(system.disk_activity_bps, 1000);
         let bg = segs
             .iter()
             .find(|s| s.category == ProcessCategory::Background)
             .unwrap();
-        assert!((bg.disk_activity_bps as f64 - 20.0).abs() < 0.01);
+        assert_eq!(bg.disk_activity_bps, 1000);
         let ff = segs
             .iter()
             .find(|s| s.category == ProcessCategory::User)
             .unwrap();
-        assert!((ff.disk_activity_bps as f64 - 60.0).abs() < 0.01);
+        assert_eq!(ff.disk_activity_bps, 3000);
     }
 
     #[test]
@@ -1376,5 +1883,167 @@ mod tests {
         let segs = build_disk_segments(&user, 0.0, 0.0, 0.0);
         assert_eq!(segs.len(), 1);
         assert_eq!(segs[0].category, ProcessCategory::User);
+    }
+
+    #[test]
+    fn compose_storage_adds_unattributable_diskstats_as_system() {
+        // Per-process I/O 3 MB/s, diskstats 8 MB/s, no swap, system procs 1 MB/s.
+        let s = compose_storage(3_000_000, 8_000_000, 0, 1_000_000, 50_000_000);
+        assert_eq!(s.unattributable_bps, 5_000_000);
+        assert_eq!(s.sys_bps, 6_000_000); // 1M system process + 5M unattributable
+        assert_eq!(s.used_bps, 8_000_000); // higher of the two
+        assert_eq!(s.threshold_bps, 50_000_000);
+        assert_eq!(s.swap_excluded_bps, 0);
+        assert!(s.swap_note.is_none());
+    }
+
+    #[test]
+    fn compose_storage_uses_higher_of_pid_and_diskstats() {
+        // Per-process I/O (9 MB/s) higher than diskstats (4 MB/s): no
+        // unattributable, used = pid total.
+        let s = compose_storage(9_000_000, 4_000_000, 0, 2_000_000, 50_000_000);
+        assert_eq!(s.unattributable_bps, 0);
+        assert_eq!(s.used_bps, 9_000_000);
+        assert_eq!(s.sys_bps, 2_000_000);
+    }
+
+    #[test]
+    fn compose_storage_excludes_swap_and_points_to_memory() {
+        // Swap activity (6 MB/s) wholly within the unattributable portion.
+        let s = compose_storage(2_000_000, 10_000_000, 6_000_000, 0, 50_000_000);
+        assert_eq!(s.unattributable_bps, 8_000_000);
+        assert_eq!(s.swap_excluded_bps, 6_000_000);
+        // Remaining used: 2M pid + 2M unattributable = 4M (not 10M).
+        assert_eq!(s.used_bps, 4_000_000);
+        assert!(s.swap_note.as_deref().unwrap().contains("Memory"));
+    }
+
+    #[test]
+    fn compose_storage_no_swap_note_when_swap_within_attributable() {
+        // Swap activity with no unattributable I/O cannot be excluded (cause
+        // not determinable from diskstats) and produces no note.
+        let s = compose_storage(5_000_000, 5_000_000, 1_000_000, 0, 50_000_000);
+        assert_eq!(s.swap_excluded_bps, 0);
+        assert!(s.swap_note.is_none());
+        assert_eq!(s.used_bps, 5_000_000);
+    }
+
+    // --- US-006: Startup Looking... state ---
+
+    fn chart_with_smoothed(title: &str, smoothed: Option<f64>) -> PieChartData {
+        PieChartData {
+            title: title.to_string(),
+            description: "d".into(),
+            segments: vec![],
+            total: 100.0,
+            used_percent: 10.0,
+            smoothed_percent: smoothed,
+            alert_state: AlertState::Normal,
+            swap_note: None,
+            alert_segment: None,
+        }
+    }
+
+    #[test]
+    fn is_looking_true_when_no_charts_yet() {
+        assert!(is_looking(&[]));
+    }
+
+    #[test]
+    fn is_looking_true_until_every_chart_has_a_smoothed_sample() {
+        let charts = vec![
+            chart_with_smoothed("Processor", Some(10.0)),
+            chart_with_smoothed("Memory", None),
+            chart_with_smoothed("Storage", Some(10.0)),
+        ];
+        assert!(is_looking(&charts));
+    }
+
+    #[test]
+    fn is_looking_false_once_all_charts_have_samples() {
+        let charts = vec![
+            chart_with_smoothed("Processor", Some(10.0)),
+            chart_with_smoothed("Memory", Some(20.0)),
+            chart_with_smoothed("Storage", Some(30.0)),
+        ];
+        assert!(!is_looking(&charts));
+    }
+
+    // --- US-008: drilldown ---
+
+    #[test]
+    fn toggle_drilldown_enters_and_exits() {
+        // Click from main view → drill into clicked chart.
+        assert_eq!(
+            toggle_drilldown(None, "Processor"),
+            Some("Processor".to_string())
+        );
+        // Click same expanded chart again → return to main view.
+        assert_eq!(toggle_drilldown(Some("Processor"), "Processor"), None);
+        // Click another chart while expanded → switch to it.
+        assert_eq!(
+            toggle_drilldown(Some("Processor"), "Memory"),
+            Some("Memory".to_string())
+        );
+    }
+
+    // --- US-001/US-008: pie geometry / hit-testing ---
+
+    fn proc_chart_for_hit_test() -> PieChartData {
+        // System 20%, User chrome 40% (total 100): top half filled, bottom empty.
+        PieChartData {
+            title: "Processor".into(),
+            description: "d".into(),
+            segments: vec![
+                make_seg("System", ProcessCategory::System, 20.0, 0.0, 0),
+                make_seg("chrome", ProcessCategory::User, 40.0, 0.0, 0),
+            ],
+            total: 100.0,
+            used_percent: 60.0,
+            smoothed_percent: Some(60.0),
+            alert_state: AlertState::Normal,
+            swap_note: None,
+            alert_segment: None,
+        }
+    }
+
+    #[test]
+    fn segment_at_position_hits_first_segment_at_top() {
+        let chart = proc_chart_for_hit_test();
+        let (w, h) = (280.0, 280.0);
+        let cx = w / 2.0;
+        let cy = h / 2.0 - 8.0;
+        // Just above the center, inside radius → first segment (starts at top).
+        let idx = segment_at_position(&chart, cx, cy - 50.0, w, h);
+        assert_eq!(idx, Some(0));
+    }
+
+    #[test]
+    fn segment_at_position_outside_radius_is_none() {
+        let chart = proc_chart_for_hit_test();
+        assert_eq!(segment_at_position(&chart, 0.0, 0.0, 280.0, 280.0), None);
+    }
+
+    #[test]
+    fn segment_at_position_in_empty_wedge_is_none() {
+        let chart = proc_chart_for_hit_test();
+        let (w, h) = (280.0, 280.0);
+        let cx = w / 2.0;
+        let cy = h / 2.0 - 8.0;
+        // Bottom of pie ≈ angle PI (180°): segments cover only 60% (0..216°).
+        // 216° < 180°? no: 0..216° includes 180°, so bottom is covered.
+        // Use a 40%-only chart so the bottom (180°) is definitely empty.
+        let mut empty = proc_chart_for_hit_test();
+        empty.segments = vec![make_seg("chrome", ProcessCategory::User, 40.0, 0.0, 0)];
+        empty.segments[0].cpu_percent = 40.0;
+        assert_eq!(segment_at_position(&empty, cx, cy + 50.0, w, h), None);
+    }
+
+    #[test]
+    fn pie_used_fraction_leaves_spare_capacity() {
+        // 40% used of 100% capacity → 60% empty (never forced to fill).
+        let chart = proc_chart_for_hit_test();
+        let sum: f64 = chart.segments.iter().map(|s| s.cpu_percent).sum();
+        assert!((sum / chart.total - 0.6).abs() < 1e-9);
     }
 }
