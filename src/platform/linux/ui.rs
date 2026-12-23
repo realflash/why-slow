@@ -1075,6 +1075,32 @@ fn make_seg(
     }
 }
 
+/// Compute (segment index, start angle, sweep angle) for every positive-width
+/// wedge of a chart, starting at the top of the pie (-PI/2) and going
+/// clockwise. Shared by the wedge and label drawing so labels sit on their
+/// wedges.
+pub fn wedge_angles(chart: &PieChartData) -> Vec<(usize, f64, f64)> {
+    let total = chart.total;
+    if total <= 0.0 {
+        return Vec::new();
+    }
+    let mut start = -std::f64::consts::PI / 2.0;
+    let mut out = Vec::new();
+    for (i, seg) in chart.segments.iter().enumerate() {
+        let value = match chart.title.as_str() {
+            "Memory" => seg.mem_percent,
+            "Storage" => seg.disk_activity_bps as f64,
+            _ => seg.cpu_percent,
+        };
+        let sweep = (value / total) * 2.0 * std::f64::consts::PI;
+        if sweep > 0.0 {
+            out.push((i, start, sweep));
+        }
+        start += sweep;
+    }
+    out
+}
+
 fn draw_pie_chart(cr: &cairo::Context, width: f64, height: f64, chart: &PieChartData) {
     let center_x = width / 2.0;
     let center_y = height / 2.0 - 8.0;
@@ -1097,7 +1123,6 @@ fn draw_pie_chart(cr: &cairo::Context, width: f64, height: f64, chart: &PieChart
         return;
     }
 
-    let mut start_angle = -std::f64::consts::PI / 2.0;
     // When chart is alerted, color the problem segment red: the specific
     // alerted segment if known (e.g. a pinned/stuck app), else the largest.
     let alerted = chart.alert_state.is_busy();
@@ -1121,16 +1146,8 @@ fn draw_pie_chart(cr: &cairo::Context, width: f64, height: f64, chart: &PieChart
     } else {
         None
     };
-    for (i, seg) in chart.segments.iter().enumerate() {
-        let value = match chart.title.as_str() {
-            "Memory" => seg.mem_percent,
-            "Storage" => seg.disk_activity_bps as f64,
-            _ => seg.cpu_percent,
-        };
-        let sweep = (value / total) * 2.0 * std::f64::consts::PI;
-        if sweep <= 0.0 {
-            continue;
-        }
+    let wedges = wedge_angles(chart);
+    for &(i, start, sweep) in &wedges {
         let (r, g, b) = if alerted && max_idx == Some(i) {
             // Red for the problem segment.
             (0.90, 0.20, 0.20)
@@ -1141,10 +1158,9 @@ fn draw_pie_chart(cr: &cairo::Context, width: f64, height: f64, chart: &PieChart
         // A pie wedge needs an explicit line to the centre and a close_path;
         // arc() alone only traces the outer edge, producing a floating arc.
         cr.move_to(center_x, center_y);
-        cr.arc(center_x, center_y, radius, start_angle, start_angle + sweep);
+        cr.arc(center_x, center_y, radius, start, start + sweep);
         cr.close_path();
         let _ = cr.fill();
-        start_angle += sweep;
     }
 
     // Always draw the circumference outline of the pie, regardless of
@@ -1153,19 +1169,14 @@ fn draw_pie_chart(cr: &cairo::Context, width: f64, height: f64, chart: &PieChart
     cr.set_line_width(1.5);
     cr.arc(center_x, center_y, radius, 0.0, 2.0 * std::f64::consts::PI);
     let _ = cr.stroke();
-    for seg in chart.segments.iter() {
-        let value = match chart.title.as_str() {
-            "Memory" => seg.mem_percent,
-            "Storage" => seg.disk_activity_bps as f64,
-            _ => seg.cpu_percent,
-        };
-        let sweep = (value / total) * 2.0 * std::f64::consts::PI;
+    // Labels use the same wedge geometry so each label sits on its wedge.
+    for &(i, start, sweep) in &wedges {
         // Skip tiny slices: their labels would overlap into an unreadable mess.
         if sweep < 0.18 {
-            start_angle += sweep;
             continue;
         }
-        let mid = start_angle + sweep / 2.0;
+        let seg = &chart.segments[i];
+        let mid = start + sweep / 2.0;
         let lx = center_x + (radius + 14.0) * mid.cos();
         let ly = center_y + (radius + 14.0) * mid.sin();
         cr.set_source_rgb(0.15, 0.15, 0.15);
@@ -1177,7 +1188,6 @@ fn draw_pie_chart(cr: &cairo::Context, width: f64, height: f64, chart: &PieChart
         let h = extents.height();
         cr.move_to(lx - w / 2.0, ly + h / 4.0);
         let _ = cr.show_text(&label);
-        start_angle += sweep;
     }
 }
 
@@ -2075,5 +2085,59 @@ mod tests {
     fn toggled_pause_flips_state() {
         assert!(toggled_pause(false));
         assert!(!toggled_pause(true));
+    }
+
+    // --- wedge geometry / label alignment ---
+
+    #[test]
+    fn wedge_angles_start_at_top_and_leave_spare_capacity() {
+        // System 25% + chrome 35% = 60% used of the 100% capacity circle.
+        let mut chart = chart_with_smoothed("Memory", Some(60.0));
+        chart.segments = vec![
+            make_seg("System", ProcessCategory::System, 0.0, 25.0, 0),
+            make_seg("chrome", ProcessCategory::User, 0.0, 35.0, 0),
+        ];
+        let wedges = wedge_angles(&chart);
+        assert_eq!(wedges.len(), 2);
+        // First wedge (System) starts at the top of the pie.
+        assert!((wedges[0].1 - (-std::f64::consts::PI / 2.0)).abs() < 1e-9);
+        // System sweep = 25% of 2π; chrome starts after System and sweeps 35%.
+        let two_pi = 2.0 * std::f64::consts::PI;
+        assert!((wedges[0].2 - 0.25 * two_pi).abs() < 1e-9);
+        assert!((wedges[1].1 - (-std::f64::consts::PI / 2.0 + 0.25 * two_pi)).abs() < 1e-9);
+        assert!((wedges[1].2 - 0.35 * two_pi).abs() < 1e-9);
+        // Total sweep is 60% of the circle: 40% remains empty (spare memory).
+        let total_sweep: f64 = wedges.iter().map(|w| w.2).sum();
+        assert!((total_sweep - 0.60 * two_pi).abs() < 1e-9);
+    }
+
+    #[test]
+    fn segment_at_position_finds_top_system_memory_segment() {
+        // Regression: the System memory wedge is drawn at the top of the pie
+        // (coloured blue); its label must align and a click there hits it.
+        let mut chart = chart_with_smoothed("Memory", Some(60.0));
+        chart.segments = vec![
+            make_seg("System", ProcessCategory::System, 0.0, 25.0, 0),
+            make_seg("chrome", ProcessCategory::User, 0.0, 35.0, 0),
+        ];
+        let (w, h) = (300.0, 300.0);
+        let cx = w / 2.0;
+        let cy = h / 2.0 - 8.0;
+        // Just above centre → angle 0 from top → inside the System wedge.
+        assert_eq!(segment_at_position(&chart, cx, cy - 50.0, w, h), Some(0));
+        // Chromium wedge is clockwise after System (25%..60% of the circle).
+        // 42.5% ≈ mid: angle from top = 0.425*2π → direction (sin, -cos).
+        let a = 0.425 * 2.0 * std::f64::consts::PI;
+        let px = cx + 50.0 * a.sin();
+        let py = cy - 50.0 * a.cos();
+        assert_eq!(segment_at_position(&chart, px, py, w, h), Some(1));
+    }
+
+    #[test]
+    fn wedge_angles_empty_for_zero_total() {
+        let mut chart = chart_with_smoothed("Memory", Some(0.0));
+        chart.total = 0.0;
+        chart.segments = vec![make_seg("System", ProcessCategory::System, 0.0, 10.0, 0)];
+        assert!(wedge_angles(&chart).is_empty());
     }
 }
