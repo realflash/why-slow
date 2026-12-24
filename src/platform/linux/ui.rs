@@ -1411,10 +1411,18 @@ fn show_application_properties(state: &Rc<RefCell<AppState>>, launch_identity: &
         .as_ref()
         .map(|a| a.category)
         .unwrap_or(ProcessCategory::User);
-    let initial_binaries = existing
+    let initial_binaries = match existing
         .as_ref()
         .map(|a| a.binaries.clone())
-        .unwrap_or_default();
+        .filter(|b| !b.is_empty())
+    {
+        Some(binaries) => binaries,
+        // Default the binary list to the application's binary path so there
+        // is something meaningful to save (and match against).
+        None => vec![
+            crate::platform::linux::proc::binary_path_from_identity(launch_identity).to_string(),
+        ],
+    };
 
     let dialog = gtk4::Dialog::builder()
         .title(format!("Application properties: {}", initial_name))

@@ -318,6 +318,17 @@ pub fn derive_launch_identity(binary_path: &str, cmdline: &[String]) -> String {
     }
 }
 
+/// Recover the binary path portion from a launch identity produced by
+/// `derive_launch_identity` (binary path, optionally followed by profile
+/// arguments such as `--profile-directory=Work`).
+pub fn binary_path_from_identity(identity: &str) -> &str {
+    // Profile arguments start with " -" (long options "--..." or Firefox "-P").
+    match identity.find(" -") {
+        Some(idx) => &identity[..idx],
+        None => identity,
+    }
+}
+
 /// Extract the profile-selecting arguments from a command line, preserving
 /// their order and original token spelling.
 /// Recognised: `--profile-directory=X` / `--profile-directory X`,
@@ -1279,6 +1290,22 @@ mod tests {
     #[test]
     fn launch_identity_only_uses_binary_when_cmdline_is_empty() {
         assert_eq!(derive_launch_identity("/usr/bin/app", &[]), "/usr/bin/app");
+    }
+
+    #[test]
+    fn binary_path_from_identity_strips_profile_args() {
+        assert_eq!(
+            binary_path_from_identity("/usr/bin/cinnamon"),
+            "/usr/bin/cinnamon"
+        );
+        assert_eq!(
+            binary_path_from_identity("/opt/google/chrome/chrome --profile-directory=Work"),
+            "/opt/google/chrome/chrome"
+        );
+        assert_eq!(
+            binary_path_from_identity("/usr/bin/firefox -P Work"),
+            "/usr/bin/firefox"
+        );
     }
 
     #[test]

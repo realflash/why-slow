@@ -11,7 +11,11 @@ pub fn categorize(proc: &ProcessInfo, allocations: &[AppAllocation], os: &str) -
             continue;
         }
         if alloc.launch_identity == proc.launch_identity
-            || alloc.binaries.iter().any(|b| b == binary_name)
+            || alloc.binaries.iter().any(|b| {
+                // Entries may be full binary paths (as pre-filled in the
+                // properties window) or bare binary names (e.g. manually added).
+                b == &proc.binary_path || b == binary_name
+            })
         {
             return alloc.category;
         }
@@ -373,6 +377,29 @@ mod tests {
         assert_eq!(
             categorize(&proc, &[alloc.clone()], "windows"),
             ProcessCategory::Background
+        );
+    }
+
+    #[test]
+    fn categorize_matches_allocation_by_full_binary_path() {
+        // The properties window pre-fills the binaries list with the full
+        // binary path: a saved allocation must still match the process.
+        let alloc = AppAllocation {
+            id: None,
+            launch_identity: "/usr/bin/cinnamon".to_string(),
+            category: ProcessCategory::System,
+            os: "linux".to_string(),
+            normal_ram_mb: None,
+            override_source: OverrideSource::User,
+            display_name: None,
+            archived: false,
+            merged_into: None,
+            binaries: vec!["/usr/bin/cinnamon".to_string()],
+        };
+        let proc = make_proc(1, "/usr/bin/cinnamon", "cinnamon", true, 1.0, 0, 0, 0);
+        assert_eq!(
+            categorize(&proc, &[alloc], "linux"),
+            ProcessCategory::System
         );
     }
 

@@ -499,16 +499,32 @@ class TestDrilldownAndProperties(UiTestCase):
                 "properties dialog did not close after Save",
             )
 
-            # The change is persisted to the DB immediately ...
+            # The change is persisted to the DB immediately, including the
+            # pre-filled binary path in the binaries field.
             conn = sqlite3.connect(h.DB_PATH)
             rows = conn.execute(
-                "SELECT launch_identity, category FROM app_allocations "
+                "SELECT launch_identity, category, binaries FROM app_allocations "
                 "WHERE archived = 0 AND category = 'System'"
             ).fetchall()
             conn.close()
+            matching = [r for r in rows if app_name in r[0]]
             self.assertTrue(
-                any(app_name in identity for identity, _ in rows),
+                matching,
                 f"no persisted System allocation for {app_name!r}: {rows}",
+            )
+            binaries = matching[0][2] or ""
+            self.assertTrue(
+                binaries.strip(),
+                f"binaries field was saved empty for {app_name!r}; rows={rows}",
+            )
+            # The pre-filled entry is the application's binary path (the
+            # launch identity minus any profile arguments).
+            expected_bin = app_name.split(" -", 1)[0]
+            self.assertIn(
+                expected_bin,
+                binaries,
+                f"binaries should contain the binary path {expected_bin!r} for {app_name!r}, "
+                f"got {binaries!r}; rows={rows}",
             )
         finally:
             self.app_proc.stop()
