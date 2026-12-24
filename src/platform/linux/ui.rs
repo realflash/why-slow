@@ -14,7 +14,7 @@ pub struct AppState {
     pub charts: Rc<RefCell<Vec<PieChartData>>>,
     pub os: String,
     pub right_click_target: Rc<RefCell<Option<(String, String, String)>>>,
-    pub segment_identities: Rc<RefCell<HashMap<(String, String), String>>>,
+    pub segment_identities: Rc<RefCell<HashMap<String, Vec<Option<String>>>>>,
     pub smoothers: Rc<RefCell<HashMap<String, Smoother>>>,
     /// Which chart is expanded in drilldown view (None = three-pie view).
     pub drilldown_target: Rc<RefCell<Option<String>>>,
@@ -478,21 +478,13 @@ fn make_chart_column(title: &str, description: &str, state: Rc<RefCell<AppState>
                     .iter()
                     .find(|c| c.title == click_title)
                     .and_then(|chart| segment_at_position(chart, x, y, width, height))
-                    .map(|idx| {
-                        charts
-                            .iter()
-                            .find(|c| c.title == click_title)
-                            .and_then(|c| c.segments.get(idx))
-                            .map(|s| s.name.clone())
-                    })
-                    .flatten()
             };
-            if let Some(seg_name) = hit {
+            if let Some(idx) = hit {
                 let identity = state
                     .segment_identities
                     .borrow()
-                    .get(&(click_title.clone(), seg_name))
-                    .cloned();
+                    .get(&click_title)
+                    .and_then(|ids| ids.get(idx).cloned().flatten());
                 if let Some(identity) = identity {
                     // Open the Application properties window for this app.
                     let state_rc = click_state.clone();
@@ -650,8 +642,6 @@ fn rebuild_charts(state: &mut AppState) {
     // Aggregate user processes by launch_identity so that separately-launched
     // profiles (e.g. Chrome work/personal) stay as distinct segments.
     let mut user_apps: HashMap<String, (String, f64, u64, u64)> = HashMap::new();
-    // (chart_title, segment_name) -> launch_identity, for right-click context menu.
-    let mut segment_identities: HashMap<(String, String), String> = HashMap::new();
 
     let total_disk_bps: u64 = processes
         .iter()
@@ -709,12 +699,10 @@ fn rebuild_charts(state: &mut AppState) {
     // heaviest apps are drawn first; the pie itself is order-independent.
     user_apps.sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
 
-    // Record segment -> launch_identity mapping for context menu hit-testing.
-    for (li, name, _, _, _) in &user_apps {
-        segment_identities.insert(("Processor".to_string(), name.clone()), li.clone());
-        segment_identities.insert(("Memory".to_string(), name.clone()), li.clone());
-        segment_identities.insert(("Storage".to_string(), name.clone()), li.clone());
-    }
+    // Per-segment launch identities are computed after the charts are built
+    // (see identities_for_segments), because two different applications can
+    // share the same display label (e.g. two Chrome profiles both labelled
+    // "chrome"), so mapping by segment name is ambiguous.
 
     let user_proc: Vec<(String, f64)> = user_apps
         .iter()
@@ -837,8 +825,43 @@ fn rebuild_charts(state: &mut AppState) {
         }
     }
 
-    // Persist segment -> launch_identity mapping for context menu hit-testing.
-    *state.segment_identities.borrow_mut() = segment_identities;
+    // Persist per-segment launch identities (by chart and segment index) for
+    // the Application properties hit-test. User segments appear in the same
+    // order as `user_apps` in every chart.
+    let user_identities: Vec<String> = user_apps
+        .iter()
+        .map(|(li, _, _, _, _)| li.clone())
+        .collect();
+    let mut seg_ids: HashMap<String, Vec<Option<String>>> = HashMap::new();
+    for chart in charts.iter() {
+        seg_ids.insert(
+            chart.title.clone(),
+            identities_for_segments(&chart.segments, &user_identities),
+        );
+    }
+    *state.segment_identities.borrow_mut() = seg_ids;
+}
+
+/// Map each chart segment to the launch identity of its application.
+/// Non-user segments (System, Background processes) get None. User segments
+/// appear in the chart in the same order as `user_identities`.
+pub fn identities_for_segments(
+    segments: &[crate::core::model::Segment],
+    user_identities: &[String],
+) -> Vec<Option<String>> {
+    let mut next = 0usize;
+    segments
+        .iter()
+        .map(|seg| {
+            if seg.category == ProcessCategory::User {
+                let id = user_identities.get(next).cloned();
+                next += 1;
+                id
+            } else {
+                None
+            }
+        })
+        .collect()
 }
 
 /// Determine which pie segment (if any) is under the given coordinates in a
@@ -2193,5 +2216,66 @@ mod tests {
     #[test]
     fn default_display_name_falls_back_to_identity_when_no_path() {
         assert_eq!(default_display_name("chrome"), "chrome");
+    }
+
+    // --- segment -> launch identity mapping ---
+
+    #[test]
+    fn identities_for_segments_maps_user_segments_in_order() {
+        let segments = vec![
+            make_seg("System", ProcessCategory::System, 10.0, 0.0, 0),
+            make_seg(
+                "Background processes",
+                ProcessCategory::Background,
+                5.0,
+                0.0,
+                0,
+            ),
+            make_seg("chrome", ProcessCategory::User, 5.0, 0.0, 0),
+            make_seg("kilo", ProcessCategory::User, 3.0, 0.0, 0),
+        ];
+        let ids = identities_for_segments(
+            &segments,
+            &[
+                "/opt/google/chrome/chrome".to_string(),
+                "/usr/bin/kilo".to_string(),
+            ],
+        );
+        assert_eq!(
+            ids,
+            vec![
+                None,
+                None,
+                Some("/opt/google/chrome/chrome".to_string()),
+                Some("/usr/bin/kilo".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn identities_for_segments_handles_duplicate_labels_for_different_apps() {
+        // Two different apps with the same display label ("chrome" — e.g. a
+        // real Chrome and a comm-only fallback process) must keep distinct
+        // identities by segment index; name-keyed lookup would collide.
+        let segments = vec![
+            make_seg("chrome", ProcessCategory::User, 5.0, 0.0, 0),
+            make_seg("chrome", ProcessCategory::User, 1.0, 0.0, 0),
+        ];
+        let ids = identities_for_segments(
+            &segments,
+            &[
+                "/opt/google/chrome/chrome".to_string(),
+                "chrome".to_string(),
+            ],
+        );
+        assert_eq!(ids[0].as_deref(), Some("/opt/google/chrome/chrome"));
+        assert_eq!(ids[1].as_deref(), Some("chrome"));
+    }
+
+    #[test]
+    fn identities_for_segments_no_system_or_background_starts_with_user() {
+        let segments = vec![make_seg("chrome", ProcessCategory::User, 5.0, 0.0, 0)];
+        let ids = identities_for_segments(&segments, &["/opt/google/chrome/chrome".to_string()]);
+        assert_eq!(ids, vec![Some("/opt/google/chrome/chrome".to_string())]);
     }
 }

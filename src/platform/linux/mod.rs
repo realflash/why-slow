@@ -16,7 +16,7 @@ pub struct Platform {
     pub charts: Rc<RefCell<Vec<crate::core::model::PieChartData>>>,
     pub os: String,
     pub right_click_target: Rc<RefCell<Option<(String, String, String)>>>,
-    pub segment_identities: Rc<RefCell<HashMap<(String, String), String>>>,
+    pub segment_identities: Rc<RefCell<HashMap<String, Vec<Option<String>>>>>,
     pub smoothers: Rc<RefCell<HashMap<String, crate::core::model::Smoother>>>,
     pub drilldown_target: Rc<RefCell<Option<String>>>,
     pub paused: Rc<RefCell<bool>>,

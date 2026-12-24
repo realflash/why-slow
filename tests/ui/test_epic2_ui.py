@@ -453,7 +453,17 @@ class TestDrilldownAndProperties(UiTestCase):
         try:
             title = self._open_properties_dialog()
             self.assertIsNotNone(title, "properties dialog did not open")
-            app_name = title.split("Application properties: ", 1)[1].strip()
+            dialog_label = title.split("Application properties: ", 1)[1].strip()
+            # Snapshot existing System allocations so we can identify the new one.
+            conn = sqlite3.connect(h.DB_PATH)
+            before_system = {
+                r[0]
+                for r in conn.execute(
+                    "SELECT launch_identity FROM app_allocations "
+                    "WHERE archived = 0 AND category = 'System'"
+                ).fetchall()
+            }
+            conn.close()
 
             # Tab to the category drop-down's toggle button and open it.
             for _ in range(8):
@@ -507,24 +517,25 @@ class TestDrilldownAndProperties(UiTestCase):
                 "WHERE archived = 0 AND category = 'System'"
             ).fetchall()
             conn.close()
-            matching = [r for r in rows if app_name in r[0]]
+            new_rows = [r for r in rows if r[0] not in before_system]
             self.assertTrue(
-                matching,
-                f"no persisted System allocation for {app_name!r}: {rows}",
+                new_rows,
+                f"no new System allocation persisted for {dialog_label!r}: {rows}",
             )
-            binaries = matching[0][2] or ""
+            identity, _, binaries = new_rows[0]
+            binaries = binaries or ""
             self.assertTrue(
                 binaries.strip(),
-                f"binaries field was saved empty for {app_name!r}; rows={rows}",
+                f"binaries field was saved empty for {identity!r}; rows={rows}",
             )
             # The pre-filled entry is the application's binary path (the
             # launch identity minus any profile arguments).
-            expected_bin = app_name.split(" -", 1)[0]
+            expected_bin = identity.split(" -", 1)[0]
             self.assertIn(
                 expected_bin,
                 binaries,
-                f"binaries should contain the binary path {expected_bin!r} for {app_name!r}, "
-                f"got {binaries!r}; rows={rows}",
+                f"binaries should contain the binary path {expected_bin!r} "
+                f"for {identity!r}, got {binaries!r}; rows={rows}",
             )
         finally:
             self.app_proc.stop()
