@@ -1132,6 +1132,21 @@ pub fn wedge_angles(chart: &PieChartData) -> Vec<(usize, f64, f64)> {
     out
 }
 
+/// Minimum wedge sweep (radians) before a segment gets a label. Tiny slices
+/// are skipped so their labels don't overlap into an unreadable mess — except
+/// the Background category, which must always be labelled when rendered.
+pub const MIN_LABEL_SWEEP: f64 = 0.18;
+
+/// Whether a segment wedge should be labelled. The Background category always
+/// gets a label whenever it is rendered (positive sweep); other tiny slices
+/// are still skipped.
+pub fn segment_has_label(seg: &crate::core::model::Segment, sweep: f64) -> bool {
+    if sweep <= 0.0 {
+        return false;
+    }
+    seg.category == ProcessCategory::Background || sweep >= MIN_LABEL_SWEEP
+}
+
 fn draw_pie_chart(cr: &cairo::Context, width: f64, height: f64, chart: &PieChartData) {
     let center_x = width / 2.0;
     let center_y = height / 2.0 - 8.0;
@@ -1202,11 +1217,10 @@ fn draw_pie_chart(cr: &cairo::Context, width: f64, height: f64, chart: &PieChart
     let _ = cr.stroke();
     // Labels use the same wedge geometry so each label sits on its wedge.
     for &(i, start, sweep) in &wedges {
-        // Skip tiny slices: their labels would overlap into an unreadable mess.
-        if sweep < 0.18 {
+        let seg = &chart.segments[i];
+        if !segment_has_label(seg, sweep) {
             continue;
         }
-        let seg = &chart.segments[i];
         let mid = start + sweep / 2.0;
         let lx = center_x + (radius + 14.0) * mid.cos();
         let ly = center_y + (radius + 14.0) * mid.sin();
@@ -2280,5 +2294,32 @@ mod tests {
         let segments = vec![make_seg("chrome", ProcessCategory::User, 5.0, 0.0, 0)];
         let ids = identities_for_segments(&segments, &["/opt/google/chrome/chrome".to_string()]);
         assert_eq!(ids, vec![Some("/opt/google/chrome/chrome".to_string())]);
+    }
+
+    // --- Label rules ---
+
+    #[test]
+    fn background_segment_is_always_labelled_when_rendered() {
+        let bg = make_seg(
+            "Background processes",
+            ProcessCategory::Background,
+            1.0,
+            0.0,
+            0,
+        );
+        // Tiny wedge (below the normal label threshold) still gets a label.
+        assert!(segment_has_label(&bg, 0.05));
+        assert!(segment_has_label(&bg, MIN_LABEL_SWEEP));
+        // Not rendered (zero sweep) → no label.
+        assert!(!segment_has_label(&bg, 0.0));
+    }
+
+    #[test]
+    fn tiny_non_background_segments_still_skip_labels() {
+        let user = make_seg("chrome", ProcessCategory::User, 0.1, 0.0, 0);
+        assert!(!segment_has_label(&user, 0.05));
+        assert!(segment_has_label(&user, MIN_LABEL_SWEEP));
+        let system = make_seg("System", ProcessCategory::System, 0.1, 0.0, 0);
+        assert!(!segment_has_label(&system, 0.05));
     }
 }
