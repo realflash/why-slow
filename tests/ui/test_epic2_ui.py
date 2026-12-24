@@ -396,6 +396,126 @@ class TestDrilldownAndProperties(UiTestCase):
         self.assertIn("Cancel", texts)
         self.assertIn("Merge", " ".join(texts))
 
+    def _open_properties_dialog(self):
+        """Enter Memory drilldown and click a user-app segment to open the
+        Application properties window. Returns the dialog app name, or None."""
+        ret = self._drilldown_memory()
+        if ret is None:
+            return None
+        wx, wy, ww, wd, _ = h.window_geometry()
+        cx, cy = wx + ww // 2, wy + wd // 2 - 10
+        tried = set()
+        for _attempt in range(60):
+            if h.find_node(self.app, name="Display name:", timeout=0.3) is not None:
+                title = next(
+                    (
+                        n.name
+                        for n in h._walk(self.app)
+                        if n.name and n.name.startswith("Application properties: ")
+                    ),
+                    None,
+                )
+                return title
+            if h.wait_for_node(self.app, "Return to all charts", timeout=0.2) is None:
+                h.click_screen(cx, cy)
+                time.sleep(0.6)
+                continue
+            shot = h.screenshot()
+            candidates = _colored_pixels_in_window(shot, wx, wy, ww, wd)
+            os.remove(shot)
+            candidates = [c for c in candidates if (c[0], c[1]) not in tried]
+            if not candidates:
+                return None
+            pool = [c for c in candidates if c[1] > cy + 20] or candidates
+            x, y = pool[0][0], pool[0][1]
+            tried.add((x, y))
+            h.click_screen(x, y)
+            time.sleep(0.6)
+        return None
+
+    def _focused(self):
+        import pyatspi
+
+        for n in h._walk(self.app):
+            try:
+                if n.getState().contains(pyatspi.STATE_FOCUSED):
+                    return n
+            except Exception:
+                continue
+        return None
+
+    def test_save_category_updates_db_and_pie(self):
+        """Saving a category change in Application properties persists to the
+        DB immediately and the process moves to its new category segment."""
+        import sqlite3
+
+        backup = h.backup_settings_db()
+        try:
+            title = self._open_properties_dialog()
+            self.assertIsNotNone(title, "properties dialog did not open")
+            app_name = title.split("Application properties: ", 1)[1].strip()
+
+            # Tab to the category drop-down's toggle button and open it.
+            for _ in range(8):
+                f = self._focused()
+                if f is not None and f.getRoleName() == "toggle button":
+                    break
+                h.key("Tab")
+            f = self._focused()
+            self.assertIsNotNone(f)
+            self.assertEqual(f.getRoleName(), "toggle button")
+            h.key("space")
+            time.sleep(0.5)
+            # Pick System (last of User / Background / System).
+            for _ in range(3):
+                combo = next(
+                    (n for n in h._walk(self.app) if n.getRoleName() == "combo box"), None
+                )
+                if combo is not None and combo.name == "System":
+                    break
+                h.key("Down")
+                time.sleep(0.3)
+            h.key("Return")
+            time.sleep(0.4)
+            combo = next(
+                (n for n in h._walk(self.app) if n.getRoleName() == "combo box"), None
+            )
+            self.assertIsNotNone(combo)
+            self.assertEqual(combo.name, "System", "category drop-down did not select System")
+
+            # Tab to Save and activate it.
+            for _ in range(8):
+                f = self._focused()
+                if f is not None and f.name == "Save":
+                    break
+                h.key("Tab")
+            f = self._focused()
+            self.assertIsNotNone(f)
+            self.assertEqual(f.name, "Save")
+            h.press(f)
+            time.sleep(1.0)
+            self.assertIsNone(
+                h.find_node(self.app, name="Display name:", timeout=1),
+                "properties dialog did not close after Save",
+            )
+
+            # The change is persisted to the DB immediately ...
+            conn = sqlite3.connect(h.DB_PATH)
+            rows = conn.execute(
+                "SELECT launch_identity, category FROM app_allocations "
+                "WHERE archived = 0 AND category = 'System'"
+            ).fetchall()
+            conn.close()
+            self.assertTrue(
+                any(app_name in identity for identity, _ in rows),
+                f"no persisted System allocation for {app_name!r}: {rows}",
+            )
+        finally:
+            self.app_proc.stop()
+            h.restore_settings_db(backup)
+            if backup is None and os.path.exists(h.DB_PATH):
+                os.remove(h.DB_PATH)
+
     def _all_texts(self):
         # Properties dialog is a separate window/application frame; gather
         # names from every accessible app whose name mentions why-slow or

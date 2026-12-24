@@ -168,6 +168,22 @@ def click_screen(x, y, button=1):
     time.sleep(0.25)
 
 
+def key(name):
+    """Send a key press+release by X keysym name (e.g. 'Tab', 'Down', 'Return',
+    'space') to the focused widget via XTest."""
+    x11, xtst, display = _x11()
+    x11.XStringToKeysym.restype = ctypes.c_ulong
+    x11.XKeysymToKeycode.restype = ctypes.c_ubyte
+    keysym = x11.XStringToKeysym(name.encode())
+    keycode = x11.XKeysymToKeycode(display, ctypes.c_ulong(keysym))
+    xtst.XTestFakeKeyEvent(display, keycode, 1, 0)
+    x11.XSync(display, 0)
+    time.sleep(0.05)
+    xtst.XTestFakeKeyEvent(display, keycode, 0, 0)
+    x11.XSync(display, 0)
+    time.sleep(0.3)
+
+
 def window_geometry(title="Why Slow"):
     """Return (x, y, width, height, xid) of the top-level window by title."""
     env = dict(os.environ, DISPLAY=DISPLAY)

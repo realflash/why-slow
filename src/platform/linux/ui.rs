@@ -1565,7 +1565,7 @@ fn show_application_properties(state: &Rc<RefCell<AppState>>, launch_identity: &
             row = widget.next_sibling();
         }
         let mut st = save_state.borrow_mut();
-        let _ = st.db.upsert_allocation(&crate::core::model::AppAllocation {
+        if let Err(e) = st.db.upsert_allocation(&crate::core::model::AppAllocation {
             id: None,
             launch_identity: save_identity.clone(),
             category,
@@ -1580,7 +1580,9 @@ fn show_application_properties(state: &Rc<RefCell<AppState>>, launch_identity: &
             archived: false,
             merged_into: None,
             binaries,
-        });
+        }) {
+            eprintln!("[why-slow] failed to save application properties: {e}");
+        }
         rebuild_charts(&mut *st);
         drop(st);
         close_dialog(&save_dialog);

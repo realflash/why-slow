@@ -27,13 +27,17 @@ impl DefinitionsDb {
                 value TEXT NOT NULL
             );",
         )?;
-        // Migration: add new columns to existing databases.
-        let _ = conn.execute_batch(
-            "ALTER TABLE app_allocations ADD COLUMN display_name TEXT;
-             ALTER TABLE app_allocations ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;
-             ALTER TABLE app_allocations ADD COLUMN merged_into TEXT;
-             ALTER TABLE app_allocations ADD COLUMN binaries TEXT;",
-        );
+        // Migration: add new columns to existing databases. Run each ALTER
+        // separately: a column that already exists makes its ALTER fail, and
+        // a single batch would stop at that error and never add later columns.
+        for stmt in [
+            "ALTER TABLE app_allocations ADD COLUMN display_name TEXT",
+            "ALTER TABLE app_allocations ADD COLUMN archived INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE app_allocations ADD COLUMN merged_into TEXT",
+            "ALTER TABLE app_allocations ADD COLUMN binaries TEXT",
+        ] {
+            let _ = conn.execute_batch(stmt);
+        }
         Ok(Self { conn })
     }
 
@@ -605,6 +609,91 @@ mod tests {
         let active = db.load_allocations("linux").expect("load");
         assert_eq!(active.len(), 1);
         assert!(!active[0].archived);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    // --- Schema migrations ---
+
+    #[test]
+    fn migration_adds_binaries_column_when_earlier_columns_already_exist() {
+        // A database from an intermediate version: it has display_name,
+        // archived and merged_into but not binaries. A single-batch ALTER
+        // would stop at the already-present display_name and never add
+        // binaries; each ALTER must be applied independently.
+        let path = temp_db_path("migrate_binaries");
+        let _ = std::fs::remove_file(&path);
+        {
+            let conn = rusqlite::Connection::open(&path).expect("create old db");
+            conn.execute_batch(
+                "CREATE TABLE app_allocations (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    launch_identity TEXT NOT NULL,
+                    category TEXT NOT NULL,
+                    os TEXT NOT NULL,
+                    normal_ram_mb INTEGER,
+                    override_source TEXT NOT NULL DEFAULT 'system',
+                    display_name TEXT,
+                    archived INTEGER NOT NULL DEFAULT 0,
+                    merged_into TEXT,
+                    UNIQUE(launch_identity, os)
+                 );
+                 INSERT INTO app_allocations (launch_identity, category, os, override_source)
+                 VALUES ('legacy-app', 'User', 'linux', 'user');",
+            )
+            .expect("seed old db");
+        }
+        let mut db = DefinitionsDb::open(&path).expect("open + migrate");
+        // Round trip must work (SELECT includes binaries).
+        let loaded = db.load_allocations("linux").expect("load after migration");
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].launch_identity, "legacy-app");
+        assert!(loaded[0].binaries.is_empty());
+        // Saving a new allocation with binaries persistently works.
+        let mut a = test_alloc();
+        a.launch_identity = "cinnamon".to_string();
+        a.category = ProcessCategory::System;
+        a.binaries = vec!["cinnamon".to_string()];
+        db.upsert_allocation(&a).expect("upsert after migration");
+        let loaded = db.load_allocations("linux").expect("reload");
+        let saved = loaded
+            .iter()
+            .find(|x| x.launch_identity == "cinnamon")
+            .expect("saved allocation present");
+        assert_eq!(saved.category, ProcessCategory::System);
+        assert_eq!(saved.binaries, vec!["cinnamon"]);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn migration_adds_all_columns_to_oldest_database() {
+        // The original schema has none of the optional columns.
+        let path = temp_db_path("migrate_all");
+        let _ = std::fs::remove_file(&path);
+        {
+            let conn = rusqlite::Connection::open(&path).expect("create oldest db");
+            conn.execute_batch(
+                "CREATE TABLE app_allocations (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    launch_identity TEXT NOT NULL,
+                    category TEXT NOT NULL,
+                    os TEXT NOT NULL,
+                    normal_ram_mb INTEGER,
+                    override_source TEXT NOT NULL DEFAULT 'system',
+                    UNIQUE(launch_identity, os)
+                 );",
+            )
+            .expect("seed oldest db");
+        }
+        let mut db = DefinitionsDb::open(&path).expect("open + migrate");
+        let mut a = test_alloc();
+        a.display_name = Some("My App".to_string());
+        a.binaries = vec!["app".to_string()];
+        db.upsert_allocation(&a)
+            .expect("upsert after full migration");
+        let loaded = db.load_allocations("linux").expect("load");
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].display_name.as_deref(), Some("My App"));
+        assert_eq!(loaded[0].binaries, vec!["app"]);
         let _ = std::fs::remove_file(&path);
     }
 }
