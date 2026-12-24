@@ -143,18 +143,50 @@ impl DefinitionsDb {
         let allocations = self.load_allocations(os)?;
         let source = allocations
             .iter()
-            .find(|a| a.launch_identity == source_identity);
-        let target = allocations
+            .find(|a| a.launch_identity == source_identity)
+            .cloned();
+        let Some(target) = allocations
             .iter()
-            .find(|a| a.launch_identity == target_identity);
-        let (Some(source), Some(target)) = (source, target) else {
+            .find(|a| a.launch_identity == target_identity)
+            .cloned()
+        else {
+            // No stored target application to merge into.
             return Ok(());
         };
-        let merged_binaries = merge_binary_lists(&target.binaries, &source.binaries);
+        // Source binaries: its stored list if any, else the source's binary
+        // path (the merge may be done before the source app was ever saved).
+        let source_binaries: Vec<String> = match &source {
+            Some(s) if !s.binaries.is_empty() => s.binaries.clone(),
+            _ => vec![crate::core::model::binary_path_from_identity(source_identity).to_string()],
+        };
+        // Target binaries: its stored list, or its own binary path if empty.
+        let target_binaries: Vec<String> = if target.binaries.is_empty() {
+            vec![crate::core::model::binary_path_from_identity(target_identity).to_string()]
+        } else {
+            target.binaries.clone()
+        };
+        let merged_binaries = merge_binary_lists(&target_binaries, &source_binaries);
         let mut new_target = target.clone();
         new_target.binaries = merged_binaries;
         self.upsert_allocation(&new_target)?;
-        self.archive_allocation(source_identity, os, target_identity)?;
+        // Archive the source (create the archived row if it had no allocation).
+        if source.is_some() {
+            self.archive_allocation(source_identity, os, target_identity)?;
+        } else {
+            let archived = AppAllocation {
+                id: None,
+                launch_identity: source_identity.to_string(),
+                category: new_target.category,
+                os: os.to_string(),
+                normal_ram_mb: None,
+                override_source: OverrideSource::User,
+                display_name: None,
+                archived: true,
+                merged_into: Some(target_identity.to_string()),
+                binaries: source_binaries,
+            };
+            self.upsert_allocation(&archived)?;
+        }
         Ok(())
     }
 
@@ -609,6 +641,46 @@ mod tests {
         let active = db.load_allocations("linux").expect("load");
         assert_eq!(active.len(), 1);
         assert!(!active[0].archived);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn merge_applications_works_when_source_has_no_stored_allocation() {
+        // The user opens a segment that has never been saved, clicks Merge
+        // and selects an existing target: the merge must still take effect.
+        let path = temp_db_path("merge_unsaved_source");
+        let _ = std::fs::remove_file(&path);
+        let mut db = DefinitionsDb::open(&path).expect("open db");
+
+        let mut target = test_alloc();
+        target.launch_identity = "/usr/bin/nxserver".to_string();
+        target.display_name = Some("NoMachine".to_string());
+        target.binaries = vec!["/usr/bin/nxserver".to_string()];
+        db.upsert_allocation(&target).expect("upsert target");
+
+        // No allocation row for the source segment.
+        db.merge_applications("linux", "/usr/bin/nxrunner.bin", "/usr/bin/nxserver")
+            .expect("merge unsaved source");
+
+        let active = db.load_allocations("linux").expect("load");
+        assert_eq!(active.len(), 1, "only target remains active");
+        assert_eq!(active[0].launch_identity, "/usr/bin/nxserver");
+        assert_eq!(
+            active[0].binaries,
+            vec!["/usr/bin/nxserver", "/usr/bin/nxrunner.bin"],
+            "source binary path merged into target's binaries"
+        );
+        // Source archived with merged_into recorded.
+        let archived: (i64, Option<String>) = db
+            .conn
+            .query_row(
+                "SELECT archived, merged_into FROM app_allocations WHERE launch_identity = '/usr/bin/nxrunner.bin'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .expect("query archived source");
+        assert_eq!(archived.0, 1);
+        assert_eq!(archived.1.as_deref(), Some("/usr/bin/nxserver"));
         let _ = std::fs::remove_file(&path);
     }
 

@@ -232,6 +232,16 @@ impl Default for Settings {
 
 /// Clamp all threshold values to valid ranges so invalid UI input cannot
 /// break threshold evaluation.
+/// Recover the binary path portion from a launch identity (binary path,
+/// optionally followed by profile arguments such as `--profile-directory=Work`
+/// or Firefox `-P Work`). Such profile arguments always start with " -".
+pub fn binary_path_from_identity(identity: &str) -> &str {
+    match identity.find(" -") {
+        Some(idx) => &identity[..idx],
+        None => identity,
+    }
+}
+
 pub fn clamp_settings(settings: &Settings) -> Settings {
     Settings {
         cpu_threshold_percent: settings.cpu_threshold_percent.clamp(0.0, 100.0),

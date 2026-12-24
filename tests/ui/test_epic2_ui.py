@@ -543,6 +543,77 @@ class TestDrilldownAndProperties(UiTestCase):
             if backup is None and os.path.exists(h.DB_PATH):
                 os.remove(h.DB_PATH)
 
+    def test_merge_application_into_target(self):
+        """US-010: merging an application into an existing one archives the
+        source and merges its binaries into the target — even when the source
+        segment was never saved before (no DB row yet)."""
+        import sqlite3
+
+        backup = h.backup_settings_db()
+        try:
+            title = self._open_properties_dialog()
+            self.assertIsNotNone(title, "properties dialog did not open")
+            merge_btn = h.wait_for_node(self.app, "Merge…", role="push button", timeout=3)
+            self.assertIsNotNone(merge_btn, "Merge button missing")
+            h.press(merge_btn)
+            time.sleep(1.0)
+            merge_dialog = next(
+                (
+                    n.name
+                    for n in h._walk(self.app)
+                    if n.name and n.name.startswith("Merge ")
+                ),
+                None,
+            )
+            self.assertIsNotNone(merge_dialog, "merge targets dialog did not open")
+            source_identity = merge_dialog[len("Merge ") :].rsplit(" into", 1)[0]
+
+            # Pick any merge-target button in the merge dialog.
+            reserved = {
+                "Cancel",
+                "Save",
+                "Merge…",
+                "Add binary",
+                "File",
+                "View",
+                "Settings",
+                "Help",
+                "Pause",
+                "Return to all charts",
+            }
+            target = None
+            for n in h._walk(self.app):
+                try:
+                    if n.getRoleName() == "push button" and n.name and n.name not in reserved:
+                        target = n
+                        break
+                except Exception:
+                    continue
+            self.assertIsNotNone(target, "no merge target entries listed")
+            h.press(target)
+            time.sleep(1.0)
+
+            conn = sqlite3.connect(h.DB_PATH)
+            archived = conn.execute(
+                "SELECT launch_identity, archived, merged_into, category FROM app_allocations "
+                "WHERE launch_identity = ? AND archived = 1",
+                (source_identity,),
+            ).fetchall()
+            conn.close()
+            self.assertTrue(
+                archived,
+                f"source {source_identity!r} was not archived by the merge",
+            )
+            self.assertTrue(
+                archived[0][2],
+                f"archived source has no merged_into target: {archived}",
+            )
+        finally:
+            self.app_proc.stop()
+            h.restore_settings_db(backup)
+            if backup is None and os.path.exists(h.DB_PATH):
+                os.remove(h.DB_PATH)
+
     def _all_texts(self):
         # Properties dialog is a separate window/application frame; gather
         # names from every accessible app whose name mentions why-slow or

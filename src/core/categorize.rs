@@ -1,24 +1,41 @@
 use crate::core::model::{AppAllocation, ProcessCategory, ProcessInfo};
 
+/// Find the stored allocation that a process belongs to, matching by
+/// launch_identity or by binary (path or file name; US-010 says one app can
+/// have many binaries — merged apps list the merged binaries here).
+pub fn matching_allocation<'a>(
+    proc: &ProcessInfo,
+    allocations: &'a [AppAllocation],
+    os: &str,
+) -> Option<&'a AppAllocation> {
+    let binary_name = binary_name_of(&proc.binary_path);
+    allocations.iter().find(|alloc| {
+        alloc.os == os
+            && (alloc.launch_identity == proc.launch_identity
+                || alloc.binaries.iter().any(|b| {
+                    // Entries may be full binary paths (as pre-filled in the
+                    // properties window) or bare binary names.
+                    b == &proc.binary_path || b == binary_name
+                }))
+    })
+}
+
+/// Resolve the application identity a process belongs to: the launch_identity
+/// of the allocation it matches (which, after a merge, is the target
+/// application's identity), or the process's own launch_identity otherwise.
+/// Processes of a merged application therefore share one segment.
+pub fn resolve_app_identity(proc: &ProcessInfo, allocations: &[AppAllocation], os: &str) -> String {
+    matching_allocation(proc, allocations, os)
+        .map(|a| a.launch_identity.clone())
+        .unwrap_or_else(|| proc.launch_identity.clone())
+}
+
 /// Categorise a process using stored allocations first, then fall back to
 /// the definition-based rules.
 pub fn categorize(proc: &ProcessInfo, allocations: &[AppAllocation], os: &str) -> ProcessCategory {
-    // 1. Stored allocation override (user or system). Matches by
-    // launch_identity or by binary name (US-010: one app can have many binaries).
-    let binary_name = binary_name_of(&proc.binary_path);
-    for alloc in allocations {
-        if alloc.os != os {
-            continue;
-        }
-        if alloc.launch_identity == proc.launch_identity
-            || alloc.binaries.iter().any(|b| {
-                // Entries may be full binary paths (as pre-filled in the
-                // properties window) or bare binary names (e.g. manually added).
-                b == &proc.binary_path || b == binary_name
-            })
-        {
-            return alloc.category;
-        }
+    // 1. Stored allocation override (user or system).
+    if let Some(alloc) = matching_allocation(proc, allocations, os) {
+        return alloc.category;
     }
     // 2. Fall back to definition-based rules.
     categorize_by_definition(proc)
@@ -440,5 +457,44 @@ mod tests {
             display_label_for("chrome", "/opt/google/chrome/chrome", &[blank], "linux"),
             "chrome"
         );
+    }
+
+    #[test]
+    fn resolve_app_identity_maps_merged_binaries_to_target_identity() {
+        // After merging nxrunner.bin into the NoMachine app, processes of the
+        // merged binary resolve to the target application's identity so they
+        // share its segment.
+        let target = AppAllocation {
+            id: None,
+            launch_identity: "/usr/bin/nxserver".to_string(),
+            category: ProcessCategory::User,
+            os: "linux".to_string(),
+            normal_ram_mb: None,
+            override_source: OverrideSource::User,
+            display_name: Some("NoMachine".to_string()),
+            archived: false,
+            merged_into: None,
+            binaries: vec![
+                "/usr/bin/nxserver".to_string(),
+                "/usr/bin/nxrunner.bin".to_string(),
+            ],
+        };
+        let runner = make_proc(
+            1,
+            "/usr/bin/nxrunner.bin",
+            "/usr/bin/nxrunner.bin",
+            true,
+            1.0,
+            0,
+            0,
+            0,
+        );
+        assert_eq!(
+            resolve_app_identity(&runner, &[target.clone()], "linux"),
+            "/usr/bin/nxserver"
+        );
+        // A process whose binary isn't listed keeps its own identity.
+        let other = make_proc(2, "/usr/bin/other", "other", true, 1.0, 0, 0, 0);
+        assert_eq!(resolve_app_identity(&other, &[target], "linux"), "other");
     }
 }

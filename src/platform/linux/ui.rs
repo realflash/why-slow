@@ -659,9 +659,14 @@ fn rebuild_charts(state: &mut AppState) {
     for proc in &processes {
         let cat = categorize(proc, &allocations, &state.os);
         let disk = proc.disk_read_bytes_per_sec + proc.disk_write_bytes_per_sec;
+        // The application this process belongs to: if a stored allocation
+        // matches (by launch identity or binary, e.g. after a merge), use that
+        // application's identity so merged processes share one segment.
+        let app_identity =
+            crate::core::categorize::resolve_app_identity(proc, &allocations, &state.os);
         // US-010: user-editable display name overrides the binary label.
         let app_name = crate::core::categorize::display_label_for(
-            &proc.launch_identity,
+            &app_identity,
             &proc.binary_path,
             &allocations,
             &state.os,
@@ -678,12 +683,10 @@ fn rebuild_charts(state: &mut AppState) {
                 bg_disk += disk;
             }
             crate::core::model::ProcessCategory::User => {
-                let entry = user_apps.entry(proc.launch_identity.clone()).or_insert((
-                    app_name.clone(),
-                    0.0,
-                    0,
-                    0,
-                ));
+                let entry =
+                    user_apps
+                        .entry(app_identity.clone())
+                        .or_insert((app_name.clone(), 0.0, 0, 0));
                 entry.1 += proc.cpu_percent;
                 entry.2 += proc.rss_kb;
                 entry.3 += disk;
