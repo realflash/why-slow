@@ -261,7 +261,7 @@ fn read_process(
         cmdline.first().map(String::as_str).unwrap_or(""),
         &comm,
     );
-    let launch_identity = cmdline.join("\u{0001}");
+    let launch_identity = derive_launch_identity(&binary_path, &cmdline);
 
     // RSS from /proc/<pid>/status (VmRSS in kB)
     let rss_kb = parse_status_kb(&status, "VmRSS:").unwrap_or(0);
@@ -291,6 +291,67 @@ fn read_process(
         disk_read_bytes_per_sec: read_bps,
         disk_write_bytes_per_sec: write_bps,
     })
+}
+
+/// Derive the application launch identity from its resolved binary path and
+/// significant launch arguments (profile selection only).
+///
+/// Processes of one application instance (e.g. the many Chrome renderer /
+/// GPU / utility processes) share the same binary and profile but have
+/// different per-process sub-command flags (`--type=renderer`, ...). Only the
+/// profile-selecting arguments identify a separately launched app instance;
+/// everything else is ignored so the processes collapse into one segment.
+///
+/// Examples:
+///   `/opt/google/chrome/chrome [--type=renderer ...] --profile-directory=Default`
+///     → `/opt/google/chrome/chrome --profile-directory=Default`
+///   `/usr/bin/firefox -P Work http://...`
+///     → `/usr/bin/firefox -P Work`
+///   `/usr/bin/app --foo bar`  (no profile selector)
+///     → `/usr/bin/app`
+pub fn derive_launch_identity(binary_path: &str, cmdline: &[String]) -> String {
+    let profile_args = extract_profile_args(cmdline);
+    if profile_args.is_empty() {
+        binary_path.to_string()
+    } else {
+        format!("{} {}", binary_path, profile_args.join(" "))
+    }
+}
+
+/// Extract the profile-selecting arguments from a command line, preserving
+/// their order and original token spelling.
+/// Recognised: `--profile-directory=X` / `--profile-directory X`,
+/// `-P X` (Firefox), `--profile X`, `--user-data-dir=X` / `--user-data-dir X`.
+pub fn extract_profile_args(cmdline: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < cmdline.len() {
+        let arg = &cmdline[i];
+        // --key=value style.
+        if let Some((key, _value)) = arg.split_once('=') {
+            if is_profile_key(key) {
+                out.push(arg.clone());
+                i += 1;
+                continue;
+            }
+        }
+        // --key value / -P value style.
+        if is_profile_key(arg) && i + 1 < cmdline.len() {
+            out.push(arg.clone());
+            out.push(cmdline[i + 1].clone());
+            i += 2;
+            continue;
+        }
+        i += 1;
+    }
+    out
+}
+
+fn is_profile_key(key: &str) -> bool {
+    matches!(
+        key,
+        "--profile-directory" | "--profile" | "-P" | "--user-data-dir"
+    )
 }
 
 /// Resolve the real executable path for a process.
@@ -1133,5 +1194,112 @@ mod tests {
         let threshold = compute_disk_saturation_threshold_bps_with(&stats, Some(&peaks));
         assert!(threshold > 0);
         assert!(threshold <= 800_000_000);
+    }
+
+    // --- launch identity: one segment per app instance, not per process ---
+
+    fn args(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn chrome_processes_with_same_profile_share_one_identity() {
+        // The browser, renderer and GPU processes share the binary and profile
+        // but differ in --type=... flags: they must collapse to one identity.
+        let browser = args(&[
+            "/opt/google/chrome/chrome",
+            "--profile-directory=Default",
+            "--restore-last-session",
+        ]);
+        let renderer = args(&[
+            "/opt/google/chrome/chrome",
+            "--type=renderer",
+            "--profile-directory=Default",
+            "--lang=en-GB",
+        ]);
+        let gpu = args(&[
+            "/opt/google/chrome/chrome",
+            "--type=gpu-process",
+            "--profile-directory=Default",
+        ]);
+        let id_browser = derive_launch_identity("/opt/google/chrome/chrome", &browser);
+        let id_renderer = derive_launch_identity("/opt/google/chrome/chrome", &renderer);
+        let id_gpu = derive_launch_identity("/opt/google/chrome/chrome", &gpu);
+        assert_eq!(
+            id_browser,
+            "/opt/google/chrome/chrome --profile-directory=Default"
+        );
+        assert_eq!(id_renderer, id_browser);
+        assert_eq!(id_gpu, id_browser);
+    }
+
+    #[test]
+    fn chrome_profiles_still_produce_separate_identities() {
+        let default = args(&["/opt/google/chrome/chrome", "--profile-directory=Default"]);
+        let work = args(&["/opt/google/chrome/chrome", "--profile-directory=Work"]);
+        let id_default = derive_launch_identity("/opt/google/chrome/chrome", &default);
+        let id_work = derive_launch_identity("/opt/google/chrome/chrome", &work);
+        assert_ne!(id_default, id_work);
+        assert_eq!(
+            id_work,
+            "/opt/google/chrome/chrome --profile-directory=Work"
+        );
+    }
+
+    #[test]
+    fn firefox_profile_short_flag_is_part_of_identity() {
+        let p = args(&["/usr/bin/firefox", "-P", "Work", "https://example.com"]);
+        assert_eq!(
+            derive_launch_identity("/usr/bin/firefox", &p),
+            "/usr/bin/firefox -P Work"
+        );
+        // Without the -P flag the profile value is not treated as identity.
+        let q = args(&["/usr/bin/firefox", "https://example.com"]);
+        assert_eq!(
+            derive_launch_identity("/usr/bin/firefox", &q),
+            "/usr/bin/firefox"
+        );
+    }
+
+    #[test]
+    fn launch_identity_ignores_unrelated_command_line_arguments() {
+        // A plain app launched with various file arguments is one application.
+        let a = args(&["/usr/bin/gedit", "notes.txt"]);
+        let b = args(&["/usr/bin/gedit", "report.txt", "--new-window"]);
+        assert_eq!(
+            derive_launch_identity("/usr/bin/gedit", &a),
+            "/usr/bin/gedit"
+        );
+        assert_eq!(
+            derive_launch_identity("/usr/bin/gedit", &b),
+            "/usr/bin/gedit"
+        );
+    }
+
+    #[test]
+    fn launch_identity_only_uses_binary_when_cmdline_is_empty() {
+        assert_eq!(derive_launch_identity("/usr/bin/app", &[]), "/usr/bin/app");
+    }
+
+    #[test]
+    fn user_data_dir_separates_identities() {
+        let a = args(&[
+            "/opt/chrome/chrome",
+            "--user-data-dir=/tmp/a",
+            "--type=renderer",
+        ]);
+        let b = args(&[
+            "/opt/chrome/chrome",
+            "--user-data-dir=/tmp/b",
+            "--type=renderer",
+        ]);
+        assert_eq!(
+            derive_launch_identity("/opt/chrome/chrome", &a),
+            "/opt/chrome/chrome --user-data-dir=/tmp/a"
+        );
+        assert_ne!(
+            derive_launch_identity("/opt/chrome/chrome", &a),
+            derive_launch_identity("/opt/chrome/chrome", &b)
+        );
     }
 }
