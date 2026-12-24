@@ -1394,6 +1394,20 @@ fn show_allocation_manager(state: &Rc<RefCell<AppState>>) {
 /// Show the Application properties window for an application (US-010):
 /// editable display name, category drop-down, binary list (add/edit/delete),
 /// Merge, Save, and Cancel.
+/// Default display name for the Application properties window: just the
+/// binary name (file name of the binary path), not the full path/launch
+/// identity. E.g. "/usr/bin/cinnamon" → "cinnamon";
+/// "/opt/google/chrome/chrome --profile-directory=Work" → "chrome".
+pub fn default_display_name(launch_identity: &str) -> String {
+    let path = crate::platform::linux::proc::binary_path_from_identity(launch_identity);
+    std::path::Path::new(path)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(path)
+        .to_string()
+}
+
 fn show_application_properties(state: &Rc<RefCell<AppState>>, launch_identity: &str) {
     let os = state.borrow().os.clone();
     let allocations = state.borrow().db.load_allocations(&os).unwrap_or_default();
@@ -1406,7 +1420,7 @@ fn show_application_properties(state: &Rc<RefCell<AppState>>, launch_identity: &
         .as_ref()
         .and_then(|a| a.display_name.clone())
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| launch_identity.to_string());
+        .unwrap_or_else(|| default_display_name(launch_identity));
     let initial_category = existing
         .as_ref()
         .map(|a| a.category)
@@ -2154,5 +2168,30 @@ mod tests {
         chart.total = 0.0;
         chart.segments = vec![make_seg("System", ProcessCategory::System, 0.0, 10.0, 0)];
         assert!(wedge_angles(&chart).is_empty());
+    }
+
+    // --- Application properties window defaults ---
+
+    #[test]
+    fn default_display_name_is_binary_name_not_full_path() {
+        assert_eq!(default_display_name("/usr/bin/cinnamon"), "cinnamon");
+        assert_eq!(
+            default_display_name("/usr/libexec/evolution-data-server/evolution-alarm-notify"),
+            "evolution-alarm-notify"
+        );
+    }
+
+    #[test]
+    fn default_display_name_strips_profile_args() {
+        assert_eq!(
+            default_display_name("/opt/google/chrome/chrome --profile-directory=Work"),
+            "chrome"
+        );
+        assert_eq!(default_display_name("/usr/bin/firefox -P Work"), "firefox");
+    }
+
+    #[test]
+    fn default_display_name_falls_back_to_identity_when_no_path() {
+        assert_eq!(default_display_name("chrome"), "chrome");
     }
 }
