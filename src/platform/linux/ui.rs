@@ -545,14 +545,8 @@ fn make_chart_column(title: &str, description: &str, state: Rc<RefCell<AppState>
 }
 
 /// Build the bold warning markup for a chart, or None if there is nothing to
-/// show. Swap activity on Storage points the user at the Memory chart.
+/// show.
 fn warn_markup(chart: &PieChartData) -> Option<String> {
-    if let Some(note) = &chart.swap_note {
-        return Some(format!(
-            "<span color=\"red\" weight=\"bold\">{}</span>",
-            note
-        ));
-    }
     if let Some(msg) = crate::core::model::segment_warning(chart) {
         return Some(format!(
             "<span color=\"red\" weight=\"bold\">{}</span>",
@@ -754,7 +748,6 @@ fn rebuild_charts(state: &mut AppState) {
         used_percent: total_cpu,
         smoothed_percent: None,
         alert_state: AlertState::Normal,
-        swap_note: None,
         alert_segment: None,
     });
     // Show what fraction of physical RAM is in use. Summing per-process RSS
@@ -774,7 +767,6 @@ fn rebuild_charts(state: &mut AppState) {
         used_percent: mem_used_pct,
         smoothed_percent: None,
         alert_state: AlertState::Normal,
-        swap_note: None,
         alert_segment: None,
     });
     // Storage (US-003): pie 100% = auto-determined saturation threshold.
@@ -802,7 +794,6 @@ fn rebuild_charts(state: &mut AppState) {
         used_percent: storage.used_bps as f64,
         smoothed_percent: None,
         alert_state: AlertState::Normal,
-        swap_note: storage.swap_note,
         alert_segment: None,
     });
 
@@ -1010,8 +1001,6 @@ pub struct StorageSummary {
     pub swap_excluded_bps: u64,
     /// The auto-determined saturation threshold (pie 100%).
     pub threshold_bps: u64,
-    /// Note pointing the user at the Memory chart when swapping is detected.
-    pub swap_note: Option<String>,
 }
 
 /// Compose the Storage pie values from per-process I/O, system diskstats,
@@ -1033,18 +1022,12 @@ pub fn compose_storage(
     let sys_bps = sys_process_bps.saturating_add(effective_unattributable);
     // Higher of the two sources: pid I/O + any excess unattributable I/O.
     let used_bps = pid_disk_bps.saturating_add(effective_unattributable);
-    let swap_note = if swap_excluded > 0 {
-        Some("Memory is being swapped to disk. See the Memory chart for the cause.".to_string())
-    } else {
-        None
-    };
     StorageSummary {
         sys_bps,
         used_bps,
         unattributable_bps: unattributable,
         swap_excluded_bps: swap_excluded,
         threshold_bps,
-        swap_note,
     }
 }
 
@@ -1989,7 +1972,6 @@ mod tests {
         assert_eq!(s.used_bps, 8_000_000); // higher of the two
         assert_eq!(s.threshold_bps, 50_000_000);
         assert_eq!(s.swap_excluded_bps, 0);
-        assert!(s.swap_note.is_none());
     }
 
     #[test]
@@ -2003,23 +1985,21 @@ mod tests {
     }
 
     #[test]
-    fn compose_storage_excludes_swap_and_points_to_memory() {
+    fn compose_storage_excludes_swap_activity_from_busy_determination() {
         // Swap activity (6 MB/s) wholly within the unattributable portion.
         let s = compose_storage(2_000_000, 10_000_000, 6_000_000, 0, 50_000_000);
         assert_eq!(s.unattributable_bps, 8_000_000);
         assert_eq!(s.swap_excluded_bps, 6_000_000);
         // Remaining used: 2M pid + 2M unattributable = 4M (not 10M).
         assert_eq!(s.used_bps, 4_000_000);
-        assert!(s.swap_note.as_deref().unwrap().contains("Memory"));
     }
 
     #[test]
-    fn compose_storage_no_swap_note_when_swap_within_attributable() {
+    fn compose_storage_no_swap_excluded_when_swap_within_attributable() {
         // Swap activity with no unattributable I/O cannot be excluded (cause
-        // not determinable from diskstats) and produces no note.
+        // not determinable from diskstats).
         let s = compose_storage(5_000_000, 5_000_000, 1_000_000, 0, 50_000_000);
         assert_eq!(s.swap_excluded_bps, 0);
-        assert!(s.swap_note.is_none());
         assert_eq!(s.used_bps, 5_000_000);
     }
 
@@ -2034,7 +2014,6 @@ mod tests {
             used_percent: 10.0,
             smoothed_percent: smoothed,
             alert_state: AlertState::Normal,
-            swap_note: None,
             alert_segment: None,
         }
     }
@@ -2097,7 +2076,6 @@ mod tests {
             used_percent: 60.0,
             smoothed_percent: Some(60.0),
             alert_state: AlertState::Normal,
-            swap_note: None,
             alert_segment: None,
         }
     }

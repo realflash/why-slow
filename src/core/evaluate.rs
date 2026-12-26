@@ -95,7 +95,6 @@ mod tests {
             used_percent: total,
             smoothed_percent: Some(total),
             alert_state: AlertState::Normal,
-            swap_note: None,
             alert_segment: None,
         }
     }
@@ -109,7 +108,6 @@ mod tests {
             used_percent: used,
             smoothed_percent: Some(used),
             alert_state: AlertState::Normal,
-            swap_note: None,
             alert_segment: None,
         }
     }
@@ -256,7 +254,6 @@ mod tests {
             used_percent: 30.0,
             smoothed_percent: Some(30.0),
             alert_state: AlertState::Normal,
-            swap_note: None,
             alert_segment: None,
         }
     }

@@ -202,9 +202,6 @@ pub struct PieChartData {
     /// None until the first sample has been collected (Looking state).
     pub smoothed_percent: Option<f64>,
     pub alert_state: AlertState,
-    /// Optional explanatory note shown in place of / alongside the warning
-    /// (e.g. swap activity pointing the user at the Memory chart).
-    pub swap_note: Option<String>,
     /// Index of the specific segment that triggered an alert (e.g. an app
     /// pinned to one core, "possibly stuck"). None = whole chart / generic.
     pub alert_segment: Option<usize>,
@@ -369,7 +366,6 @@ mod tests {
             used_percent: 30.0,
             smoothed_percent: Some(30.0),
             alert_state: AlertState::Busy,
-            swap_note: None,
             alert_segment: Some(0),
         };
         assert_eq!(
@@ -388,7 +384,6 @@ mod tests {
             used_percent: 95.0,
             smoothed_percent: Some(95.0),
             alert_state: AlertState::Busy,
-            swap_note: None,
             alert_segment: None,
         };
         assert_eq!(
@@ -407,7 +402,6 @@ mod tests {
             used_percent: 10.0,
             smoothed_percent: Some(10.0),
             alert_state: AlertState::Normal,
-            swap_note: None,
             alert_segment: None,
         };
         assert_eq!(segment_warning(&chart), None);

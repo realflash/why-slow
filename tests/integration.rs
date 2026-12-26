@@ -159,7 +159,6 @@ fn evaluate_flags_high_cpu_memory_and_disk() {
             used_percent: 95.0,
             smoothed_percent: Some(95.0),
             alert_state: AlertState::Normal,
-            swap_note: None,
             alert_segment: None,
         },
         PieChartData {
@@ -170,7 +169,6 @@ fn evaluate_flags_high_cpu_memory_and_disk() {
             used_percent: 95.0,
             smoothed_percent: Some(95.0),
             alert_state: AlertState::Normal,
-            swap_note: None,
             alert_segment: None,
         },
         PieChartData {
@@ -181,7 +179,6 @@ fn evaluate_flags_high_cpu_memory_and_disk() {
             used_percent: 60_000_000.0,
             smoothed_percent: Some(60_000_000.0),
             alert_state: AlertState::Normal,
-            swap_note: None,
             alert_segment: None,
         },
     ];
@@ -203,7 +200,6 @@ fn evaluate_leaves_low_usage_normal() {
             used_percent: 10.0,
             smoothed_percent: Some(10.0),
             alert_state: AlertState::Normal,
-            swap_note: None,
             alert_segment: None,
         },
         PieChartData {
@@ -214,7 +210,6 @@ fn evaluate_leaves_low_usage_normal() {
             used_percent: 10.0,
             smoothed_percent: Some(10.0),
             alert_state: AlertState::Normal,
-            swap_note: None,
             alert_segment: None,
         },
         PieChartData {
@@ -225,7 +220,6 @@ fn evaluate_leaves_low_usage_normal() {
             used_percent: 1000.0,
             smoothed_percent: Some(1000.0),
             alert_state: AlertState::Normal,
-            swap_note: None,
             alert_segment: None,
         },
     ];
@@ -296,7 +290,6 @@ fn is_busy_and_alert_state_agree() {
         used_percent: 90.0,
         smoothed_percent: Some(90.0),
         alert_state: AlertState::Normal,
-        swap_note: None,
         alert_segment: None,
     };
     assert!(is_busy(&chart, &settings));
@@ -311,7 +304,6 @@ fn is_busy_and_alert_state_agree() {
         used_percent: 90.0,
         smoothed_percent: Some(90.0),
         alert_state: AlertState::Normal,
-        swap_note: None,
         alert_segment: None,
     };
     assert!(is_busy(&chart2, &settings));
@@ -451,7 +443,6 @@ fn us006_looking_state_until_first_smoothed_sample() {
         used_percent: 10.0,
         smoothed_percent: None,
         alert_state: AlertState::Normal,
-        swap_note: None,
         alert_segment: None,
     }];
     assert!(is_looking(&charts_with_none));
@@ -472,7 +463,6 @@ fn us003_storage_composition_uses_threshold_and_swap_exclusion() {
         unattributable_bps,
         swap_excluded_bps,
         threshold_bps,
-        swap_note,
     } = compose_storage(3_000_000, 8_000_000, 2_000_000, 500_000, 50_000_000);
     // diskstats 8M - pid 3M = 5M unattributable; 2M swap excluded → 3M remains.
     assert_eq!(unattributable_bps, 5_000_000);
@@ -480,7 +470,6 @@ fn us003_storage_composition_uses_threshold_and_swap_exclusion() {
     assert_eq!(sys_bps, 3_500_000); // 0.5M system process + 3M unattributable
     assert_eq!(used_bps, 6_000_000); // 3M pid + 3M unattributable (< 8M diskstats)
     assert_eq!(threshold_bps, 50_000_000);
-    assert!(swap_note.is_some());
 }
 
 #[test]
