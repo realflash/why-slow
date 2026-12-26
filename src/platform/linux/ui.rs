@@ -25,9 +25,11 @@ pub struct AppState {
 }
 
 pub fn run(app_state: Rc<RefCell<AppState>>) {
-    let app = Application::builder()
-        .application_id("com.why-slow.app")
-        .build();
+    // Tests running alongside a real app instance can override the D-Bus
+    // application id to avoid single-instance activation forwarding.
+    let app_id =
+        std::env::var("WHY_SLOW_APP_ID").unwrap_or_else(|_| "com.why-slow.app".to_string());
+    let app = Application::builder().application_id(app_id).build();
 
     app.connect_activate(move |app| {
         let state = app_state.clone();
@@ -317,6 +319,8 @@ fn build_ui(app: &Application, state: Rc<RefCell<AppState>>) {
     let ws_r = warn_storage.clone();
     let charts_box_r = charts_box.clone();
     let looking_r = looking_label.clone();
+    let header_r = header.clone();
+    let subtitle_r = subtitle.clone();
 
     glib::timeout_add_seconds_local(2, move || {
         let mut state = state_r.borrow_mut();
@@ -340,6 +344,10 @@ fn build_ui(app: &Application, state: Rc<RefCell<AppState>>) {
         drop(state);
         charts_box_r.set_visible(!looking);
         looking_r.set_visible(looking);
+        // In drilldown, hide the app header/subtitle so the expanded chart
+        // can make full use of the window height.
+        header_r.set_visible(target.is_none());
+        subtitle_r.set_visible(target.is_none());
         if looking {
             return glib::ControlFlow::Continue;
         }
@@ -861,6 +869,18 @@ pub fn identities_for_segments(
         .collect()
 }
 
+/// Pie circle centre and radius for a drawing area of the given size.
+/// The pie fills the available space (leaving room for labels around it),
+/// rather than being capped to a small fraction of the smaller dimension.
+pub fn pie_geometry(width: f64, height: f64) -> (f64, f64, f64) {
+    let cx = width / 2.0;
+    let cy = height / 2.0 - 8.0;
+    // Leave room inside the drawing area for labels (drawn at radius + 14)
+    // and their text height (~12px).
+    let radius = (width.min(height) / 2.0 - 34.0).max(10.0);
+    (cx, cy, radius)
+}
+
 /// Determine which pie segment (if any) is under the given coordinates in a
 /// drawing area of the given size. Mirrors `draw_pie_chart` geometry.
 pub fn segment_at_position(
@@ -870,9 +890,7 @@ pub fn segment_at_position(
     width: f64,
     height: f64,
 ) -> Option<usize> {
-    let cx = width / 2.0;
-    let cy = height / 2.0 - 8.0;
-    let radius = width.min(height) * 0.32;
+    let (cx, cy, radius) = pie_geometry(width, height);
     let dx = x - cx;
     let dy = y - cy;
     if dx * dx + dy * dy > radius * radius {
@@ -1134,9 +1152,7 @@ pub fn segment_has_label(seg: &crate::core::model::Segment, sweep: f64) -> bool 
 }
 
 fn draw_pie_chart(cr: &cairo::Context, width: f64, height: f64, chart: &PieChartData) {
-    let center_x = width / 2.0;
-    let center_y = height / 2.0 - 8.0;
-    let radius = width.min(height) * 0.32;
+    let (center_x, center_y, radius) = pie_geometry(width, height);
 
     let colors: &[(f64, f64, f64)] = &[
         (0.20, 0.60, 1.00),
@@ -1239,14 +1255,9 @@ fn short_name(name: &str) -> String {
 }
 
 fn draw_placeholder(cr: &cairo::Context, width: f64, height: f64, title: &str) {
+    let (cx, cy, radius) = pie_geometry(width, height);
     cr.set_source_rgb(0.82, 0.82, 0.82);
-    let _ = cr.arc(
-        width / 2.0,
-        height / 2.0 - 8.0,
-        width.min(height) * 0.28,
-        0.0,
-        2.0 * std::f64::consts::PI,
-    );
+    let _ = cr.arc(cx, cy, radius, 0.0, 2.0 * std::f64::consts::PI);
     let _ = cr.fill();
     cr.set_source_rgb(0.45, 0.45, 0.45);
     cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Normal);
@@ -1254,7 +1265,7 @@ fn draw_placeholder(cr: &cairo::Context, width: f64, height: f64, title: &str) {
     let extents = cr.text_extents(title).expect("text extents");
     let w = extents.width();
     let h = extents.height();
-    cr.move_to(width / 2.0 - w / 2.0, height / 2.0 - 8.0 + h / 4.0);
+    cr.move_to(width / 2.0 - w / 2.0, cy + h / 4.0);
     let _ = cr.show_text(title);
 }
 
@@ -2315,5 +2326,33 @@ mod tests {
         assert!(segment_has_label(&user, MIN_LABEL_SWEEP));
         let system = make_seg("System", ProcessCategory::System, 0.1, 0.0, 0);
         assert!(!segment_has_label(&system, 0.05));
+    }
+
+    // --- Pie geometry: drilldown fills the available space ---
+
+    #[test]
+    fn pie_geometry_fills_the_smaller_dimension_less_label_room() {
+        // 3-pie column: width is the limiting dimension.
+        let (cx, cy, r) = pie_geometry(625.0, 700.0);
+        assert_eq!(cx, 312.5);
+        assert_eq!(cy, 342.0);
+        assert!((r - (625.0 / 2.0 - 34.0)).abs() < 1e-9);
+
+        // Drilldown on a wide window: the chart spans the window width, so
+        // height is the limiting dimension and the pie grows accordingly.
+        let (_, _, r_drill) = pie_geometry(1900.0, 730.0);
+        assert!((r_drill - (730.0 / 2.0 - 34.0)).abs() < 1e-9);
+        assert!(
+            r_drill > r,
+            "expanded chart must be larger than the 3-pie chart"
+        );
+        // The pie plus its label band fits inside the drawing area.
+        assert!(r_drill + 34.0 <= 730.0 / 2.0 + 1e-9);
+    }
+
+    #[test]
+    fn pie_geometry_never_returns_non_positive_radius() {
+        let (_, _, r) = pie_geometry(10.0, 10.0);
+        assert!(r >= 10.0);
     }
 }

@@ -110,6 +110,10 @@ class AppProcess:
 
     def __init__(self, env_extra=None):
         self.env = dict(os.environ, DISPLAY=DISPLAY)
+        # Use a distinct D-Bus application id so a real running why-slow
+        # instance (same session bus) doesn't swallow this test instance
+        # via single-instance activation forwarding.
+        self.env.setdefault("WHY_SLOW_APP_ID", f"com.why-slow.app.test{os.getpid()}")
         if env_extra:
             self.env.update(env_extra)
         self.log = tempfile.NamedTemporaryFile(prefix="why-slow-ui-", suffix=".log", delete=False)
@@ -237,8 +241,10 @@ def _walk(node, max_depth=12):
                     continue
 
 
-def find_app(timeout=15):
-    """Find the why-slow AT-SPI application node, waiting up to timeout."""
+def find_app(timeout=15, pid=None):
+    """Find the why-slow AT-SPI application node, waiting up to timeout.
+    When several instances run (e.g. the user's own app), `pid` selects
+    the accessible tree of the specific process."""
     import pyatspi
 
     deadline = time.time() + timeout
@@ -248,8 +254,15 @@ def find_app(timeout=15):
             for i in range(desktop.childCount):
                 try:
                     c = desktop.getChildAtIndex(i)
-                    if c is not None and "why" in (c.name or "").lower():
-                        return c
+                    if c is None or "why" not in (c.name or "").lower():
+                        continue
+                    if pid is not None:
+                        try:
+                            if c.get_process_id() != pid:
+                                continue
+                        except Exception:
+                            continue
+                    return c
                 except Exception:
                     continue
         except Exception:
@@ -304,11 +317,11 @@ def wait_for_node(app, name, timeout=8.0, role=None):
     return find_node(app, name=name, role=role, timeout=timeout)
 
 
-def wait_for_window_presented(timeout=20):
+def wait_for_window_presented(timeout=20, pid=None):
     """Wait until the 'Why Slow' window is mapped and accessible."""
     deadline = time.time() + timeout
     while time.time() < deadline:
-        app = find_app(timeout=1)
+        app = find_app(timeout=1, pid=pid)
         if app is not None:
             frame = find_node(app, name="Why Slow", role="frame", timeout=1)
             if frame is not None:

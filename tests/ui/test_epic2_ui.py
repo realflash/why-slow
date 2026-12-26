@@ -24,7 +24,7 @@ class UiTestCase(unittest.TestCase):
     def setUp(self):
         h.ensure_display()
         self.app_proc = h.AppProcess().start()
-        self.app, self.frame = h.wait_for_window_presented(timeout=20)
+        self.app, self.frame = h.wait_for_window_presented(timeout=20, pid=self.app_proc.proc.pid)
         self.assertIsNotNone(self.app, "why-slow window did not appear via AT-SPI")
         self._wait_for_charts()
 
@@ -139,7 +139,7 @@ class TestLookingState(UiTestCase):
             saw_looking = False
             deadline = time.time() + 10
             while time.time() < deadline:
-                app = h.find_app(timeout=0.3)
+                app = h.find_app(timeout=0.3, pid=proc.proc.pid)
                 if app is not None:
                     if "Looking..." in h.collect_texts(app):
                         saw_looking = True
@@ -148,7 +148,7 @@ class TestLookingState(UiTestCase):
             self.assertTrue(saw_looking, "Looking... was not shown at startup")
             # Wait for the first 2s refresh tick.
             time.sleep(3.0)
-            app = h.find_app(timeout=2)
+            app = h.find_app(timeout=2, pid=proc.proc.pid)
             self.assertIsNotNone(app)
             texts = h.collect_texts(app)
             self.assertNotIn("Looking...", texts, "Looking... persisted after first sample")
@@ -208,7 +208,7 @@ class TestPauseBackdrop(unittest.TestCase):
         proc = h.AppProcess(env_extra={"GTK_THEME": "Greybird"}).start()
         other = None
         try:
-            app, frame = h.wait_for_window_presented(timeout=20)
+            app, frame = h.wait_for_window_presented(timeout=20, pid=proc.proc.pid)
             self.assertIsNotNone(app, "why-slow window did not appear")
             time.sleep(3.5)
             wx, wy, ww, wd, _ = h.window_geometry()
@@ -257,7 +257,7 @@ class TestAlertTile(UiTestCase):
             h.set_setting("mem_threshold_percent", "1")
             proc = h.AppProcess().start()
             try:
-                app, _ = h.wait_for_window_presented(timeout=20)
+                app, _ = h.wait_for_window_presented(timeout=20, pid=proc.proc.pid)
                 self.assertIsNotNone(app)
                 # Wait for the first refresh tick + evaluation.
                 time.sleep(4.0)
