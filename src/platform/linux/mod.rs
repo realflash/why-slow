@@ -68,6 +68,7 @@ impl Platform {
             smoothers: self.smoothers,
             drilldown_target: self.drilldown_target,
             paused: self.paused,
+            main_window: Rc::new(RefCell::new(None)),
         }));
         crate::platform::linux::ui::run(app_state);
     }

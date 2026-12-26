@@ -395,6 +395,14 @@ class TestDrilldownAndProperties(UiTestCase):
         self.assertIn("Save", texts)
         self.assertIn("Cancel", texts)
         self.assertIn("Merge", " ".join(texts))
+        # Dialogs must have a transient parent: GTK warns otherwise.
+        time.sleep(0.3)
+        log = open(self.app_proc.log_path).read()
+        self.assertNotIn(
+            "mapped without a transient parent",
+            log,
+            "GTK warned the dialog was mapped without a transient parent",
+        )
 
     def _open_properties_dialog(self):
         """Enter Memory drilldown and click a user-app segment to open the

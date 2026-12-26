@@ -20,6 +20,8 @@ pub struct AppState {
     pub drilldown_target: Rc<RefCell<Option<String>>>,
     /// Whether data collection is paused (frozen on last average).
     pub paused: Rc<RefCell<bool>>,
+    /// The main application window, used as the transient parent of dialogs.
+    pub main_window: Rc<RefCell<Option<gtk4::Window>>>,
 }
 
 pub fn run(app_state: Rc<RefCell<AppState>>) {
@@ -42,6 +44,7 @@ fn build_ui(app: &Application, state: Rc<RefCell<AppState>>) {
         .default_width(state.borrow().settings.borrow().window_width)
         .default_height(state.borrow().settings.borrow().window_height)
         .build();
+    *state.borrow().main_window.borrow_mut() = Some(window.clone().upcast::<gtk4::Window>());
 
     // CSS for alert tiles: pink background when a resource chart is busy.
     let css = gtk4::CssProvider::new();
@@ -1258,8 +1261,16 @@ fn draw_placeholder(cr: &cairo::Context, width: f64, height: f64, title: &str) {
 /// Determine which pie segment (if any) is under the given screen coordinates.
 /// Returns the segment name if a segment is under the position.
 
+/// Make a dialog transient for the main application window, so GTK doesn't
+/// warn "GtkDialog mapped without a transient parent".
+fn set_transient_parent<W: IsA<gtk4::Window>>(dialog: &W, state: &Rc<RefCell<AppState>>) {
+    if let Some(win) = state.borrow().main_window.borrow().clone() {
+        dialog.set_transient_for(Some(&win));
+    }
+}
+
 /// Show an about dialog with app information.
-fn show_about_dialog(_state: &Rc<RefCell<AppState>>) {
+fn show_about_dialog(state: &Rc<RefCell<AppState>>) {
     let dialog = gtk4::MessageDialog::builder()
         .modal(true)
         .destroy_with_parent(true)
@@ -1269,6 +1280,7 @@ fn show_about_dialog(_state: &Rc<RefCell<AppState>>) {
         .text("Why Slow")
         .secondary_text("A lightweight GTK4 app that shows Processor, Memory, and Storage usage as pie charts to help you understand why your computer is slow.")
         .build();
+    set_transient_parent(&dialog, state);
     dialog.present();
 }
 
@@ -1287,6 +1299,7 @@ fn show_allocation_manager(state: &Rc<RefCell<AppState>>) {
         .default_width(600)
         .default_height(400)
         .build();
+    set_transient_parent(&dialog, state);
 
     let content = dialog.content_area();
     content.set_margin_top(12);
@@ -1468,6 +1481,7 @@ fn show_application_properties(state: &Rc<RefCell<AppState>>, launch_identity: &
         .default_width(520)
         .default_height(420)
         .build();
+    set_transient_parent(&dialog, state);
     let content = dialog.content_area();
     content.set_margin_top(12);
     content.set_margin_bottom(12);
@@ -1660,6 +1674,7 @@ fn show_merge_targets_dialog(state: &Rc<RefCell<AppState>>, source_identity: &st
         .default_width(420)
         .default_height(360)
         .build();
+    set_transient_parent(&dialog, state);
     let content = dialog.content_area();
     content.set_margin_top(12);
     content.set_margin_bottom(12);
@@ -1731,6 +1746,7 @@ fn show_settings_dialog(state: &Rc<RefCell<AppState>>) {
         .modal(true)
         .destroy_with_parent(true)
         .build();
+    set_transient_parent(&dialog, state);
 
     let content = dialog.content_area();
     content.set_margin_top(12);
