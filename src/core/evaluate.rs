@@ -242,6 +242,7 @@ mod tests {
             cpu_percent: cpu,
             mem_percent: 0.0,
             disk_activity_bps: 0,
+            colour: None,
         }
     }
 

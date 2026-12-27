@@ -67,6 +67,8 @@ pub struct Segment {
     pub cpu_percent: f64,
     pub mem_percent: f64,
     pub disk_activity_bps: u64,
+    /// Stable display colour (US-013). None = fall back to index palette.
+    pub colour: Option<(f64, f64, f64)>,
 }
 
 /// The top resource-consuming user process, tracked so it can be ended.
@@ -361,6 +363,7 @@ mod tests {
                 cpu_percent: 25.0,
                 mem_percent: 0.0,
                 disk_activity_bps: 0,
+                colour: None,
             }],
             total: 100.0,
             used_percent: 30.0,

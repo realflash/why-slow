@@ -15,6 +15,12 @@ pub struct AppState {
     pub os: String,
     pub right_click_target: Rc<RefCell<Option<(String, String, String)>>>,
     pub segment_identities: Rc<RefCell<HashMap<String, Vec<Option<String>>>>>,
+    /// Stable display order of user applications (US-013): (identity, name).
+    /// Existing applications keep their slot; new ones are appended; apps that
+    /// are momentarily absent keep their slot so others don't shift.
+    pub segment_order: Rc<RefCell<Vec<(String, String)>>>,
+    /// Stable colour per user application identity (US-013).
+    pub segment_colours: Rc<RefCell<HashMap<String, (f64, f64, f64)>>>,
     pub smoothers: Rc<RefCell<HashMap<String, Smoother>>>,
     /// Which chart is expanded in drilldown view (None = three-pie view).
     pub drilldown_target: Rc<RefCell<Option<String>>>,
@@ -699,13 +705,23 @@ fn rebuild_charts(state: &mut AppState) {
         }
     }
 
-    let mut user_apps: Vec<(String, String, f64, u64, u64)> = user_apps
-        .into_iter()
-        .map(|(li, (name, cpu, mem, disk))| (li, name, cpu, mem, disk))
-        .collect();
-    // Per stories.md, every user app is its own segment. Order by CPU so the
-    // heaviest apps are drawn first; the pie itself is order-independent.
-    user_apps.sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
+    // US-013: keep a persistent order of user applications so segments do not
+    // jump around between refreshes. Existing apps keep their slot; new apps
+    // are appended in a deterministic order; apps that are momentarily absent
+    // keep their slot (rendered with zero usage) so they don't shift others.
+    let user_apps: Vec<(String, String, f64, u64, u64)> = {
+        let mut order = state.segment_order.borrow_mut();
+        apply_segment_order(&mut order, &user_apps)
+    };
+    let user_identities: Vec<String> = user_apps.iter().map(|(id, ..)| id.clone()).collect();
+    // US-013: stable colour per user application identity.
+    let segment_colours = {
+        let mut current = state.segment_colours.borrow().clone();
+        current.retain(|id, _| user_identities.iter().any(|i| i == id));
+        let assigned = assign_segment_colours(&current, &user_identities);
+        *state.segment_colours.borrow_mut() = assigned.clone();
+        assigned
+    };
 
     // Per-segment launch identities are computed after the charts are built
     // (see identities_for_segments), because two different applications can
@@ -746,15 +762,33 @@ fn rebuild_charts(state: &mut AppState) {
         .iter()
         .map(|(_, n, _, _, d)| (n.clone(), *d))
         .collect();
+    // Assign each chart's user segment its stable colour (US-013).
+    let colour_user_segments = |segments: &mut Vec<crate::core::model::Segment>| {
+        let mut next = 0usize;
+        for seg in segments.iter_mut() {
+            if seg.category == ProcessCategory::User {
+                if let Some(id) = user_identities.get(next) {
+                    seg.colour = segment_colours.get(id).copied();
+                }
+                next += 1;
+            }
+        }
+    };
 
     let total_cpu: f64 = processes.iter().map(|p| p.cpu_percent).sum();
+
+    let mut proc_segments = build_segments(&smoothed_user_proc, sys_cpu, bg_cpu, total_cpu);
+    colour_user_segments(&mut proc_segments);
+    let mut mem_segments =
+        build_mem_segments(&user_mem, sys_mem as f64, bg_mem as f64, mem_denom_kb);
+    colour_user_segments(&mut mem_segments);
 
     let mut charts = state.charts.borrow_mut();
     charts.clear();
     charts.push(PieChartData {
         title: "Processor".into(),
         description: "Does the work your applications request. Apps share processors.".into(),
-        segments: build_segments(&smoothed_user_proc, sys_cpu, bg_cpu, total_cpu),
+        segments: proc_segments,
         total: 100.0,
         used_percent: total_cpu,
         smoothed_percent: None,
@@ -773,7 +807,7 @@ fn rebuild_charts(state: &mut AppState) {
     charts.push(PieChartData {
         title: "Memory".into(),
         description: "Working memory in use. Apps share memory.".into(),
-        segments: build_mem_segments(&user_mem, sys_mem as f64, bg_mem as f64, mem_denom_kb),
+        segments: mem_segments,
         total: 100.0,
         used_percent: mem_used_pct,
         smoothed_percent: None,
@@ -792,15 +826,17 @@ fn rebuild_charts(state: &mut AppState) {
         sys_disk,
         state.scanner.disk_saturation_bps().max(1),
     );
+    let mut disk_segments = build_disk_segments(
+        &user_disk,
+        storage.sys_bps as f64,
+        bg_disk as f64,
+        storage.threshold_bps as f64,
+    );
+    colour_user_segments(&mut disk_segments);
     charts.push(PieChartData {
         title: "Storage".into(),
         description: "How busy your storage devices are saving and loading data. Apps share storage device(s).".into(),
-        segments: build_disk_segments(
-            &user_disk,
-            storage.sys_bps as f64,
-            bg_disk as f64,
-            storage.threshold_bps as f64,
-        ),
+        segments: disk_segments,
         total: storage.threshold_bps as f64,
         used_percent: storage.used_bps as f64,
         smoothed_percent: None,
@@ -1094,6 +1130,143 @@ pub fn build_disk_segments(
     out
 }
 
+/// Fixed colour of the System segment (blue-ish).
+pub const SYSTEM_COLOUR: (f64, f64, f64) = (0.20, 0.60, 1.00);
+/// Fixed colour of the Background segment (green-ish).
+pub const BACKGROUND_COLOUR: (f64, f64, f64) = (0.30, 0.75, 0.30);
+/// Alert colour (red) used only for alerted segments (US-011).
+pub const ALERT_RED: (f64, f64, f64) = (0.90, 0.20, 0.20);
+
+/// Palette for user application segments (US-013). Excludes the System and
+/// Background colours and red. When these run out, generated colours are used.
+pub const USER_PALETTE: &[(f64, f64, f64)] = &[
+    (0.80, 0.40, 0.90),
+    (1.00, 0.65, 0.00),
+    (0.60, 0.40, 0.90),
+    (0.05, 0.70, 0.90),
+    (0.55, 0.55, 0.20),
+    (0.90, 0.70, 0.00),
+    (0.85, 0.45, 0.55),
+    (0.40, 0.80, 0.65),
+    (0.75, 0.50, 0.30),
+];
+
+/// Convert HSV (h in degrees, s and v in 0..=1) to RGB.
+fn hsv_to_rgb(h: f64, s: f64, v: f64) -> (f64, f64, f64) {
+    let c = v * s;
+    let h6 = (h / 60.0) % 6.0;
+    let x = c * (1.0 - ((h6 % 2.0) - 1.0).abs());
+    let (r, g, b) = if h6 < 1.0 {
+        (c, x, 0.0)
+    } else if h6 < 2.0 {
+        (x, c, 0.0)
+    } else if h6 < 3.0 {
+        (0.0, c, x)
+    } else if h6 < 4.0 {
+        (0.0, x, c)
+    } else if h6 < 5.0 {
+        (x, 0.0, c)
+    } else {
+        (c, 0.0, x)
+    };
+    let m = v - c;
+    (r + m, g + m, b + m)
+}
+
+/// Generate a fresh distinct colour for app number `index` (US-013), used
+/// once the fixed palette has been exhausted. Golden-angle hue spacing keeps
+/// successive generated colours visually distinct.
+pub fn generated_colour(index: usize) -> (f64, f64, f64) {
+    let hue = (index as f64 * 137.508 + 20.0) % 360.0;
+    hsv_to_rgb(hue, 0.65, 0.85)
+}
+
+/// Assign stable colours to user applications in display order (US-013).
+/// Existing colours are kept; a new application gets a palette colour that
+/// differs from its immediate neighbours and is not already in use (or a
+/// generated colour if the palette is exhausted).
+pub fn assign_segment_colours(
+    existing: &HashMap<String, (f64, f64, f64)>,
+    order: &[String],
+) -> HashMap<String, (f64, f64, f64)> {
+    let mut result: HashMap<String, (f64, f64, f64)> = HashMap::new();
+    let mut used: Vec<(f64, f64, f64)> = Vec::new();
+    for id in order {
+        if let Some(c) = existing.get(id) {
+            result.insert(id.clone(), *c);
+            used.push(*c);
+        }
+    }
+    let mut generated_index = 0usize;
+    for (i, id) in order.iter().enumerate() {
+        if result.contains_key(id) {
+            continue;
+        }
+        let prev = if i > 0 {
+            result.get(&order[i - 1]).copied()
+        } else {
+            None
+        };
+        let next = order.get(i + 1).and_then(|n| result.get(n).copied());
+        let forbidden = |c: (f64, f64, f64)| -> bool {
+            prev == Some(c)
+                || next == Some(c)
+                || used.contains(&c)
+                || c == SYSTEM_COLOUR
+                || c == BACKGROUND_COLOUR
+                || c == ALERT_RED
+        };
+        let mut chosen = USER_PALETTE.iter().copied().find(|c| !forbidden(*c));
+        while chosen.is_none() {
+            let c = generated_colour(generated_index);
+            generated_index += 1;
+            if !forbidden(c) {
+                chosen = Some(c);
+            }
+        }
+        let c = chosen.expect("colour chosen");
+        result.insert(id.clone(), c);
+        used.push(c);
+    }
+    result
+}
+
+/// Update a persistent user-application order (US-013) with the applications
+/// currently present and return the ordered list with their usage values.
+///
+/// * Existing applications keep their position.
+/// * New applications are appended (deterministic order by display name, then
+///   identity), so existing applications don't move.
+/// * Applications that are momentarily absent keep their slot: they are
+///   returned with zero usage (so their wedge is empty but position/colour
+///   are retained when they return).
+pub fn apply_segment_order(
+    order: &mut Vec<(String, String)>,
+    apps: &HashMap<String, (String, f64, u64, u64)>,
+) -> Vec<(String, String, f64, u64, u64)> {
+    let mut new_ids: Vec<String> = apps
+        .keys()
+        .filter(|id| !order.iter().any(|(i, _)| i == *id))
+        .cloned()
+        .collect();
+    new_ids.sort_by(|a, b| {
+        let na = apps.get(a).map(|t| t.0.clone()).unwrap_or_default();
+        let nb = apps.get(b).map(|t| t.0.clone()).unwrap_or_default();
+        na.cmp(&nb).then(a.cmp(b))
+    });
+    for id in new_ids {
+        let name = apps[&id].0.clone();
+        order.push((id, name));
+    }
+    order
+        .iter()
+        .map(|(id, stored_name)| match apps.get(id) {
+            Some((name, cpu, mem, disk)) => (id.clone(), name.clone(), *cpu, *mem, *disk),
+            None => (id.clone(), stored_name.clone(), 0.0, 0, 0),
+        })
+        .collect()
+}
+
 fn make_seg(
     name: &str,
     cat: crate::core::model::ProcessCategory,
@@ -1101,12 +1274,18 @@ fn make_seg(
     mem: f64,
     disk: u64,
 ) -> crate::core::model::Segment {
+    let colour = match cat {
+        crate::core::model::ProcessCategory::System => Some(SYSTEM_COLOUR),
+        crate::core::model::ProcessCategory::Background => Some(BACKGROUND_COLOUR),
+        crate::core::model::ProcessCategory::User => None,
+    };
     crate::core::model::Segment {
         name: name.to_string(),
         category: cat,
         cpu_percent: cpu,
         mem_percent: mem,
         disk_activity_bps: disk,
+        colour,
     }
 }
 
@@ -1155,14 +1334,14 @@ fn draw_pie_chart(cr: &cairo::Context, width: f64, height: f64, chart: &PieChart
     let (center_x, center_y, radius) = pie_geometry(width, height);
 
     let colors: &[(f64, f64, f64)] = &[
-        (0.20, 0.60, 1.00),
-        (0.30, 0.75, 0.30),
-        (0.80, 0.40, 0.90),
-        (1.00, 0.65, 0.00),
-        (0.60, 0.40, 0.90),
-        (0.05, 0.70, 0.90),
-        (0.55, 0.55, 0.20),
-        (0.90, 0.70, 0.00),
+        SYSTEM_COLOUR,
+        BACKGROUND_COLOUR,
+        USER_PALETTE[0],
+        USER_PALETTE[1],
+        USER_PALETTE[2],
+        USER_PALETTE[3],
+        USER_PALETTE[4],
+        USER_PALETTE[5],
     ];
 
     let total: f64 = chart.total;
@@ -1198,9 +1377,11 @@ fn draw_pie_chart(cr: &cairo::Context, width: f64, height: f64, chart: &PieChart
     for &(i, start, sweep) in &wedges {
         let (r, g, b) = if alerted && max_idx == Some(i) {
             // Red for the problem segment.
-            (0.90, 0.20, 0.20)
+            ALERT_RED
         } else {
-            colors[i % colors.len()]
+            // Stable per-segment colour (US-013); fall back to the palette by
+            // index only when no colour has been assigned.
+            chart.segments[i].colour.unwrap_or(colors[i % colors.len()])
         };
         cr.set_source_rgb(r, g, b);
         // A pie wedge needs an explicit line to the centre and a close_path;
@@ -1233,6 +1414,14 @@ fn draw_pie_chart(cr: &cairo::Context, width: f64, height: f64, chart: &PieChart
         let extents = cr.text_extents(&label).expect("text extents");
         let w = extents.width();
         let h = extents.height();
+        // Keep labels inside the drawing area so they aren't clipped at the
+        // tile edge now that the pie fills most of the area.
+        let half = w / 2.0 + 2.0;
+        let lx = if half * 2.0 <= width {
+            lx.clamp(half, width - half)
+        } else {
+            center_x
+        };
         cr.move_to(lx - w / 2.0, ly + h / 4.0);
         let _ = cr.show_text(&label);
     }
@@ -2354,5 +2543,131 @@ mod tests {
     fn pie_geometry_never_returns_non_positive_radius() {
         let (_, _, r) = pie_geometry(10.0, 10.0);
         assert!(r >= 10.0);
+    }
+
+    // --- US-013: stable segment order and colours ---
+
+    fn apps(list: &[(&str, &str, f64, u64)]) -> HashMap<String, (String, f64, u64, u64)> {
+        list.iter()
+            .map(|(id, name, cpu, mem)| (id.to_string(), (name.to_string(), *cpu, *mem, 0)))
+            .collect()
+    }
+
+    #[test]
+    fn segment_order_keeps_existing_slots_when_cpu_changes() {
+        // Refresh 1: chrome heaviest, then kilo.
+        let first = apps(&[("chrome", "chrome", 50.0, 10), ("kilo", "kilo", 5.0, 20)]);
+        let mut order = Vec::new();
+        let r1 = apply_segment_order(&mut order, &first);
+        let ids1: Vec<&str> = r1.iter().map(|a| a.0.as_str()).collect();
+        assert_eq!(ids1, vec!["chrome", "kilo"]);
+
+        // Refresh 2: CPU usage swapped — order must not change.
+        let second = apps(&[("chrome", "chrome", 1.0, 10), ("kilo", "kilo", 90.0, 20)]);
+        let r2 = apply_segment_order(&mut order, &second);
+        let ids2: Vec<&str> = r2.iter().map(|a| a.0.as_str()).collect();
+        assert_eq!(ids2, vec!["chrome", "kilo"]);
+        assert_eq!(order.len(), 2);
+    }
+
+    #[test]
+    fn segment_order_appends_new_apps_without_moving_existing() {
+        let mut order = vec![("chrome".to_string(), "chrome".to_string())];
+        let now = apps(&[
+            ("chrome", "chrome", 1.0, 10),
+            ("zed", "zed", 5.0, 20),
+            ("alpha", "alpha", 5.0, 20),
+        ]);
+        let out = apply_segment_order(&mut order, &now);
+        let ids: Vec<&str> = out.iter().map(|a| a.0.as_str()).collect();
+        // Existing stays first; new ones appended in deterministic name order.
+        assert_eq!(ids, vec!["chrome", "alpha", "zed"]);
+    }
+
+    #[test]
+    fn segment_order_keeps_slot_and_colour_for_absent_app() {
+        let mut order = vec![
+            ("chrome".to_string(), "chrome".to_string()),
+            ("kilo".to_string(), "kilo".to_string()),
+        ];
+        // kilo is not running this refresh.
+        let now = apps(&[("chrome", "chrome", 1.0, 10)]);
+        let out = apply_segment_order(&mut order, &now);
+        let ids: Vec<&str> = out.iter().map(|a| a.0.as_str()).collect();
+        assert_eq!(ids, vec!["chrome", "kilo"]);
+        // Absent app gets zero usage (its wedge is empty) but keeps its slot.
+        assert_eq!(out[1].2, 0.0);
+        assert_eq!(out[1].3, 0);
+    }
+
+    #[test]
+    fn assign_colours_keeps_existing_and_avoids_system_background_and_red() {
+        let order = vec!["a".to_string(), "b".to_string()];
+        let mut existing = HashMap::new();
+        existing.insert("a".to_string(), (0.1, 0.2, 0.3));
+        let colours = assign_segment_colours(&existing, &order);
+        assert_eq!(colours["a"], (0.1, 0.2, 0.3));
+        let cb = colours["b"];
+        assert_ne!(cb, SYSTEM_COLOUR);
+        assert_ne!(cb, BACKGROUND_COLOUR);
+        assert_ne!(cb, ALERT_RED);
+        // Adjacent segments differ.
+        assert_ne!(colours["a"], cb);
+    }
+
+    #[test]
+    fn assign_colours_never_repeats_adjacent_or_uses_fixed_colours() {
+        let order: Vec<String> = (0..24).map(|i| format!("app{i}")).collect();
+        let colours = assign_segment_colours(&HashMap::new(), &order);
+        for id in &order {
+            let c = colours[id];
+            assert_ne!(c, SYSTEM_COLOUR);
+            assert_ne!(c, BACKGROUND_COLOUR);
+            assert_ne!(c, ALERT_RED);
+        }
+        for w in order.windows(2) {
+            assert_ne!(colours[&w[0]], colours[&w[1]], "adjacent colours equal");
+        }
+        // Beyond the palette, colours are generated (not wrapped onto earlier ones).
+        let first = colours[&order[0]];
+        assert_ne!(colours[&order[USER_PALETTE.len()]], first);
+    }
+
+    #[test]
+    fn assign_colours_is_stable_across_calls() {
+        let order: Vec<String> = vec!["a".into(), "b".into(), "c".into()];
+        let c1 = assign_segment_colours(&HashMap::new(), &order);
+        let c2 = assign_segment_colours(&c1, &order);
+        assert_eq!(c1, c2);
+    }
+
+    #[test]
+    fn generated_colours_are_distinct() {
+        let mut seen = Vec::new();
+        for i in 0..10 {
+            let c = generated_colour(i);
+            assert!(!seen.contains(&c), "duplicate generated colour");
+            seen.push(c);
+        }
+    }
+
+    #[test]
+    fn system_and_background_segments_have_fixed_colours() {
+        let segs = build_segments(&[("chrome".to_string(), 10.0)], 5.0, 3.0, 100.0);
+        assert_eq!(segs[0].category, ProcessCategory::System);
+        assert_eq!(segs[0].colour, Some(SYSTEM_COLOUR));
+        assert_eq!(segs[1].category, ProcessCategory::Background);
+        assert_eq!(segs[1].colour, Some(BACKGROUND_COLOUR));
+        // User segments have no colour until assigned per identity.
+        assert_eq!(segs[2].colour, None);
+    }
+
+    #[test]
+    fn background_keeps_green_colour_even_with_no_system_segment() {
+        // With no System wedge, Background is index 0 but must still be green
+        // (not the System blue as an index palette would give).
+        let segs = build_segments(&[("chrome".to_string(), 10.0)], 0.0, 3.0, 100.0);
+        assert_eq!(segs[0].category, ProcessCategory::Background);
+        assert_eq!(segs[0].colour, Some(BACKGROUND_COLOUR));
     }
 }
