@@ -202,12 +202,10 @@ impl DefinitionsDb {
             }
         };
         let cpu = parse_f64(get("cpu_threshold_percent")?, 85.0);
-        let mem = parse_f64(get("mem_threshold_percent")?, 90.0);
         let width = parse_i32(get("window_width")?, 900);
         let height = parse_i32(get("window_height")?, 600);
         Ok(Settings {
             cpu_threshold_percent: cpu,
-            mem_threshold_percent: mem,
             window_width: width,
             window_height: height,
         })
@@ -225,10 +223,6 @@ impl DefinitionsDb {
         set(
             "cpu_threshold_percent",
             &settings.cpu_threshold_percent.to_string(),
-        )?;
-        set(
-            "mem_threshold_percent",
-            &settings.mem_threshold_percent.to_string(),
         )?;
         set("window_width", &settings.window_width.to_string())?;
         set("window_height", &settings.window_height.to_string())?;
@@ -456,7 +450,6 @@ mod tests {
         let db = DefinitionsDb::open(&path).expect("open db");
         let settings = db.load_settings().expect("load settings");
         assert_eq!(settings.cpu_threshold_percent, 85.0);
-        assert_eq!(settings.mem_threshold_percent, 90.0);
         assert_eq!(settings.window_width, 900);
         assert_eq!(settings.window_height, 600);
         let _ = std::fs::remove_file(&path);
@@ -469,14 +462,12 @@ mod tests {
         let mut db = DefinitionsDb::open(&path).expect("open db");
         let settings = Settings {
             cpu_threshold_percent: 70.0,
-            mem_threshold_percent: 80.0,
             window_width: 1024,
             window_height: 768,
         };
         db.save_settings(&settings).expect("save settings");
         let loaded = db.load_settings().expect("load settings");
         assert_eq!(loaded.cpu_threshold_percent, 70.0);
-        assert_eq!(loaded.mem_threshold_percent, 80.0);
         assert_eq!(loaded.window_width, 1024);
         assert_eq!(loaded.window_height, 768);
         let _ = std::fs::remove_file(&path);
@@ -489,21 +480,18 @@ mod tests {
         let mut db = DefinitionsDb::open(&path).expect("open db");
         let s1 = Settings {
             cpu_threshold_percent: 50.0,
-            mem_threshold_percent: 50.0,
             window_width: 100,
             window_height: 100,
         };
         db.save_settings(&s1).expect("save 1");
         let s2 = Settings {
             cpu_threshold_percent: 99.0,
-            mem_threshold_percent: 99.0,
             window_width: 200,
             window_height: 200,
         };
         db.save_settings(&s2).expect("save 2");
         let loaded = db.load_settings().expect("load");
         assert_eq!(loaded.cpu_threshold_percent, 99.0);
-        assert_eq!(loaded.mem_threshold_percent, 99.0);
         assert_eq!(loaded.window_width, 200);
         assert_eq!(loaded.window_height, 200);
         let _ = std::fs::remove_file(&path);

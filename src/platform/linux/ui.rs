@@ -856,7 +856,11 @@ fn rebuild_charts(state: &mut AppState) {
     }
 
     // Evaluate alerts (Storage uses the auto threshold stored in chart.total).
-    evaluate(&mut charts, &state.settings.borrow());
+    // Memory alerts when swapping is occurring (US-002) rather than on a
+    // percentage threshold: active swapping is what makes the computer feel
+    // slow.
+    let swap_active = state.scanner.swap_bps() > 0;
+    evaluate(&mut charts, &state.settings.borrow(), swap_active);
     // US-001: flag a single application pinned to one core (possibly stuck).
     {
         use crate::core::evaluate::evaluate_pinned_processor;
@@ -1977,10 +1981,6 @@ fn show_settings_dialog(state: &Rc<RefCell<AppState>>) {
         "CPU threshold (%):",
         &current.cpu_threshold_percent.to_string(),
     );
-    let mem_entry = add_row(
-        "Memory threshold (%):",
-        &current.mem_threshold_percent.to_string(),
-    );
 
     let btn_box = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Horizontal)
@@ -2007,15 +2007,9 @@ fn show_settings_dialog(state: &Rc<RefCell<AppState>>) {
             .as_str()
             .parse::<f64>()
             .unwrap_or(current.cpu_threshold_percent);
-        let mem = mem_entry
-            .text()
-            .as_str()
-            .parse::<f64>()
-            .unwrap_or(current.mem_threshold_percent);
 
         let new_settings = crate::core::model::clamp_settings(&Settings {
             cpu_threshold_percent: cpu,
-            mem_threshold_percent: mem,
             window_width: current.window_width,
             window_height: current.window_height,
         });

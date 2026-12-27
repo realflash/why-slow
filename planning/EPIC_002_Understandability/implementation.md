@@ -38,7 +38,7 @@ src/
 4. **Measure**: Platform code reads per-process CPU, memory (PSS/RSS), and disk activity from `/proc/<pid>/stat`, `/proc/<pid>/status`, `/proc/<pid>/io`; system-wide disk stats from `/proc/diskstats`; bus/device info from `/sys`.
 5. **Smooth**: Core applies a moving-average ring buffer (last 3–5 samples, ~6–10s) to each chart value before modelling.
 6. **Model**: Core builds pie-chart data — System segment, Background segment, individual User segments — for Processor, Memory, and Storage charts. Empty space = spare capacity.
-7. **Evaluate**: Core checks each smoothed chart value against its threshold (CPU %, memory %, disk saturation threshold) and sets alert state + warning text per segment.
+7. **Evaluate**: Core checks each chart against its alert condition (CPU % threshold, active swapping for memory, disk saturation threshold) and sets alert state + warning text per segment.
 8. **Render**: GTK UI draws the three pie charts side-by-side (or one expanded chart in drilldown) with plain-language labels, pink warning tiles for alerted resources, and red only on alerted segments.
 
 ### Definitions DB schema (extends Epic 1)
@@ -56,7 +56,7 @@ Table `app_properties` (new, US-010):
 - `merged_into` — text, the `launch_identity` of the target application (null if not merged)
 
 Table `settings` (unchanged; disk activity threshold key removed — see US-012):
-- `key` / `value` — CPU threshold %, memory threshold %, window geometry, etc.
+- `key` / `value` — CPU threshold %, window geometry, etc. (the memory threshold % key is removed: memory alerts on active swapping).
 
 ### Disk saturation threshold determination (US-012)
 
@@ -142,7 +142,7 @@ When a resource chart is alerted:
 ### US-002: Memory busy scenarios
 - Memory used = MemTotal − MemAvailable (kernel accounting; cached/buffer counts as spare).
 - Swap excluded; 100% = MemTotal.
-- Red highlight when smoothed memory usage crosses threshold.
+- Red highlight when active swapping is occurring (swap-in/swap-out from /proc/vmstat), not on a usage percentage threshold; the memory threshold setting is removed.
 
 ### US-003: Storage busy scenarios
 - Per-process `/proc/pid/io` for User/Background segments; `/proc/diskstats` unattributable remainder as System segment.

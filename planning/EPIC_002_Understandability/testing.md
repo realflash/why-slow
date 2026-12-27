@@ -27,7 +27,7 @@ Each row is a story from `stories.md`. For each acceptance criterion (AC), the m
 | Used = MemTotal − MemAvailable; cached counts as spare | Unit test: with MemTotal=2000, MemAvailable=1500 → used=25%; with high cached but low available → used stays high | None | Unit (`platform/linux/proc.rs`) |
 | Empty space = spare | Unit test: `draw_pie_chart` with used=30% leaves 70% empty | None | Unit (`platform/linux/ui.rs`) |
 | Pie never 100% unless exhausted | UI test: render memory pie with used=40%, assert empty wedge visible | None | UI/E2E |
-| Exhaustion → red highlight + suggestion | Unit test: `evaluate()` marks Memory alerted when smoothed usage ≥ threshold | Existing integration test already covers Memory alert — keep | Unit + Integration |
+| Swapping occurring → red highlight + suggestion | Unit test: `evaluate(.., swap_active=true)` marks Memory alerted; `swap_active=false` leaves it normal regardless of usage % | Memory threshold tests replaced by swap-based tests; `mem_threshold_percent` removed from Settings model/DB/dialog/tests | Unit + Integration + UI (`platform/linux/ui.rs`, `core/evaluate.rs`, `tests/ui/test_epic2_ui.py`) |
 
 ## US-003: Storage busy scenarios
 

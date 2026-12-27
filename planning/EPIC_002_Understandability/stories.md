@@ -23,7 +23,9 @@ As a user, I want Memory to be highlighted as an issue when physical RAM is exha
 - The occupied proportion of the memory pie reflects physical memory that is actively in use and not readily reclaimable: MemTotal minus MemAvailable. Cached and buffer memory that the kernel can reclaim counts as spare capacity, not as used memory.
 - Empty space in the memory pie represents spare physical memory and should never be bundled into any segment or forced to fill the pie.
 - The pie chart must never appear 100% full unless physical memory is actually at or near 100% exhausted.
-- When memory is exhausted, the whole memory pie should be highlighted as a problem with a plain-language suggestion to close apps.
+- The memory busier condition is "is swapping occurring?" (active swap-in/swap-out from /proc/vmstat) rather than a usage percentage threshold: active swapping is what makes the computer feel slow.
+- When swapping is occurring, the whole memory pie should be highlighted as a problem with a plain-language suggestion to close apps.
+- High physical memory usage without active swapping does not, by itself, highlight the memory pie.
 
 ## US-003: Storage busy scenarios
 

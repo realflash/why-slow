@@ -250,11 +250,11 @@ class TestAlertTile(UiTestCase):
     """US-011: pink alert tile, bold specific warning text."""
 
     def test_alert_pink_tile_and_warning(self):
-        # Force Memory to alert by setting a low threshold in the settings DB.
+        # Force the Processor to alert by setting its threshold to 0.
         backup = h.backup_settings_db()
         try:
             self.app_proc.stop()
-            h.set_setting("mem_threshold_percent", "1")
+            h.set_setting("cpu_threshold_percent", "0")
             proc = h.AppProcess().start()
             try:
                 app, _ = h.wait_for_window_presented(timeout=20, pid=proc.proc.pid)
@@ -262,15 +262,15 @@ class TestAlertTile(UiTestCase):
                 # Wait for the first refresh tick + evaluation.
                 time.sleep(4.0)
                 texts = h.collect_texts(app)
-                warned = any("Working memory is fully used" in t for t in texts)
-                self.assertTrue(warned, "generic Memory warning text missing")
-                # Pink tile: screenshot the window and check the Memory column.
+                warned = any("Processors are very busy" in t for t in texts)
+                self.assertTrue(warned, "Processor warning text missing")
+                # Pink tile: screenshot the window and check the Processor column.
                 shot = h.screenshot()
                 im = Image.open(shot).convert("RGB")
                 wx, wy, ww, wd, _ = h.window_geometry()
-                # Memory column is the middle third of the charts area.
-                x0 = wx + ww // 3 + 20
-                x1 = wx + 2 * ww // 3 - 20
+                # Processor column is the left third of the charts area.
+                x0 = wx + 20
+                x1 = wx + ww // 3 - 20
                 y0, y1 = wy + 180, wy + wd - 150
                 pink = sum(
                     1
@@ -280,7 +280,7 @@ class TestAlertTile(UiTestCase):
                 )
                 total = ((x1 - x0) // 4) * ((y1 - y0) // 4)
                 os.remove(shot)
-                self.assertGreater(pink, total * 0.15, "Memory alert tile is not pink")
+                self.assertGreater(pink, total * 0.15, "Processor alert tile is not pink")
             finally:
                 proc.stop()
         finally:
@@ -289,51 +289,49 @@ class TestAlertTile(UiTestCase):
             if backup is None and os.path.exists(h.DB_PATH):
                 os.remove(h.DB_PATH)
 
-    def test_no_memory_alert_when_usage_is_below_threshold(self):
-        """Guard against a permanently-alerted Memory tile: with the threshold
-        above actual usage there must be no pink tile and no Memory warning."""
-        backup = h.backup_settings_db()
-        try:
-            self.app_proc.stop()
-            # Put the threshold above any realistic usage (100 = never busy
-            # unless exactly fully used; usage here is ~90-95%).
-            h.set_setting("mem_threshold_percent", "100")
-            proc = h.AppProcess().start()
-            try:
-                app, _ = h.wait_for_window_presented(timeout=20, pid=proc.proc.pid)
-                self.assertIsNotNone(app)
-                # Wait for several refresh ticks so smoothing has settled.
-                time.sleep(6.0)
-                texts = h.collect_texts(app)
-                self.assertFalse(
-                    any("Working memory is fully used" in t for t in texts),
-                    "Memory warning shown although usage is below threshold",
-                )
-                shot = h.screenshot()
-                im = Image.open(shot).convert("RGB")
-                wx, wy, ww, wd, _ = h.window_geometry()
-                x0 = wx + ww // 3 + 20
-                x1 = wx + 2 * ww // 3 - 20
-                y0, y1 = wy + 180, wy + wd - 150
-                pink = sum(
-                    1
-                    for y in range(y0, y1, 4)
-                    for x in range(x0, x1, 4)
-                    if _is_pink(im.getpixel((x, y)))
-                )
-                total = ((x1 - x0) // 4) * ((y1 - y0) // 4)
-                os.remove(shot)
-                self.assertLess(
-                    pink,
-                    total * 0.05,
-                    "Memory tile is pink although usage is below threshold",
-                )
-            finally:
-                proc.stop()
-        finally:
-            h.restore_settings_db(backup)
-            if backup is None and os.path.exists(h.DB_PATH):
-                os.remove(h.DB_PATH)
+    def test_memory_alert_only_when_swapping(self):
+        """Memory alerts on active swapping, not a usage percentage: with no
+        swap activity occurring there must be no pink Memory tile/warning."""
+
+        def swap_count():
+            total = 0
+            with open("/proc/vmstat") as f:
+                for line in f:
+                    if line.startswith("pswpin ") or line.startswith("pswpout "):
+                        total += int(line.split()[1])
+            return total
+
+        # Let the app run for several refresh ticks while watching swap counters.
+        time.sleep(4.5)
+        before = swap_count()
+        time.sleep(4.0)
+        swapped = swap_count() - before
+        if swapped != 0:
+            self.skipTest("machine swapped during the test; cannot assert no-alert")
+        texts = self.texts()
+        self.assertFalse(
+            any("Working memory is fully used" in t for t in texts),
+            "Memory warning shown while no swapping is occurring",
+        )
+        shot = h.screenshot()
+        im = Image.open(shot).convert("RGB")
+        wx, wy, ww, wd, _ = h.window_geometry()
+        x0 = wx + ww // 3 + 20
+        x1 = wx + 2 * ww // 3 - 20
+        y0, y1 = wy + 180, wy + wd - 150
+        pink = sum(
+            1
+            for y in range(y0, y1, 4)
+            for x in range(x0, x1, 4)
+            if _is_pink(im.getpixel((x, y)))
+        )
+        total = ((x1 - x0) // 4) * ((y1 - y0) // 4)
+        os.remove(shot)
+        self.assertLess(
+            pink,
+            total * 0.05,
+            "Memory tile is pink although no swapping is occurring",
+        )
 
 
 def _is_pink(pixel):

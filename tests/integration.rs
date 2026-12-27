@@ -182,7 +182,8 @@ fn evaluate_flags_high_cpu_memory_and_disk() {
             alert_segment: None,
         },
     ];
-    evaluate(&mut charts, &settings);
+    // Memory alerts on active swapping, not on a usage percentage.
+    evaluate(&mut charts, &settings, true);
     assert!(charts[0].alert_state.is_busy());
     assert!(charts[1].alert_state.is_busy());
     assert!(charts[2].alert_state.is_busy());
@@ -223,7 +224,7 @@ fn evaluate_leaves_low_usage_normal() {
             alert_segment: None,
         },
     ];
-    evaluate(&mut charts, &settings);
+    evaluate(&mut charts, &settings, false);
     assert!(!charts[0].alert_state.is_busy());
     assert!(!charts[1].alert_state.is_busy());
     assert!(!charts[2].alert_state.is_busy());
@@ -292,8 +293,8 @@ fn is_busy_and_alert_state_agree() {
         alert_state: AlertState::Normal,
         alert_segment: None,
     };
-    assert!(is_busy(&chart, &settings));
-    evaluate(&mut [chart], &settings);
+    assert!(is_busy(&chart, &settings, false));
+    evaluate(&mut [chart], &settings, false);
     // After evaluate, alert_state should reflect is_busy
     // (chart was moved into evaluate, so check via a fresh one)
     let mut chart2 = PieChartData {
@@ -306,7 +307,7 @@ fn is_busy_and_alert_state_agree() {
         alert_state: AlertState::Normal,
         alert_segment: None,
     };
-    assert!(is_busy(&chart2, &settings));
+    assert!(is_busy(&chart2, &settings, false));
 }
 
 #[test]
