@@ -56,7 +56,7 @@ Table `app_properties` (new, US-010):
 - `merged_into` — text, the `launch_identity` of the target application (null if not merged)
 
 Table `settings` (unchanged; disk activity threshold key removed — see US-012):
-- `key` / `value` — CPU threshold %, window geometry, etc. (the memory threshold % key is removed: memory alerts on active swapping).
+- `key` / `value` — CPU threshold %, memory swap threshold (KB/s), window geometry, etc.
 
 ### Disk saturation threshold determination (US-012)
 
@@ -142,7 +142,7 @@ When a resource chart is alerted:
 ### US-002: Memory busy scenarios
 - Memory used = MemTotal − MemAvailable (kernel accounting; cached/buffer counts as spare).
 - Swap excluded; 100% = MemTotal.
-- Red highlight when active swapping is occurring (swap-in/swap-out from /proc/vmstat), not on a usage percentage threshold; the memory threshold setting is removed.
+- Red highlight when the smoothed swap activity rate (swap-in/swap-out from /proc/vmstat, KB/s, 5-sample average) reaches the configurable `mem_swap_threshold_kb_per_sec` (default 50 KB/s), not on a usage percentage threshold.
 
 ### US-003: Storage busy scenarios
 - Per-process `/proc/pid/io` for User/Background segments; `/proc/diskstats` unattributable remainder as System segment.

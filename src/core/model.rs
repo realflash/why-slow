@@ -209,10 +209,18 @@ pub struct PieChartData {
     pub alert_segment: Option<usize>,
 }
 
+/// Default memory swap alert threshold (KB/s): comfortably above the 4 KiB
+/// page granularity over a 2 s refresh (~2 KB/s per page).
+pub const DEFAULT_MEM_SWAP_THRESHOLD_KB_PER_SEC: f64 = 50.0;
+
 /// User-configurable thresholds for auto-launch.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Settings {
     pub cpu_threshold_percent: f64,
+    /// Memory is alerted when the (smoothed) swap activity rate reaches this
+    /// threshold, in KB/s. Default chosen comfortably above the 4 KiB page
+    /// granularity over one 2 s refresh (~2 KB/s per page).
+    pub mem_swap_threshold_kb_per_sec: f64,
     pub window_width: i32,
     pub window_height: i32,
 }
@@ -221,6 +229,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             cpu_threshold_percent: 85.0,
+            mem_swap_threshold_kb_per_sec: DEFAULT_MEM_SWAP_THRESHOLD_KB_PER_SEC,
             window_width: 900,
             window_height: 600,
         }
@@ -242,6 +251,9 @@ pub fn binary_path_from_identity(identity: &str) -> &str {
 pub fn clamp_settings(settings: &Settings) -> Settings {
     Settings {
         cpu_threshold_percent: settings.cpu_threshold_percent.clamp(0.0, 100.0),
+        mem_swap_threshold_kb_per_sec: settings
+            .mem_swap_threshold_kb_per_sec
+            .clamp(0.0, 1_000_000.0),
         window_width: settings.window_width.clamp(100, 4096),
         window_height: settings.window_height.clamp(100, 4096),
     }
@@ -411,6 +423,7 @@ mod tests {
     fn settings_defaults() {
         let s = Settings::default();
         assert_eq!(s.cpu_threshold_percent, 85.0);
+        assert_eq!(s.mem_swap_threshold_kb_per_sec, 50.0);
         assert_eq!(s.window_width, 900);
         assert_eq!(s.window_height, 600);
     }
@@ -419,11 +432,13 @@ mod tests {
     fn clamp_settings_clamps_thresholds_to_valid_range() {
         let s = Settings {
             cpu_threshold_percent: 150.0,
+            mem_swap_threshold_kb_per_sec: -5.0,
             window_width: 10_000,
             window_height: 10_000,
         };
         let clamped = clamp_settings(&s);
         assert_eq!(clamped.cpu_threshold_percent, 100.0);
+        assert_eq!(clamped.mem_swap_threshold_kb_per_sec, 0.0);
         assert_eq!(clamped.window_width, 4096);
         assert_eq!(clamped.window_height, 4096);
     }

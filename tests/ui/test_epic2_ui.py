@@ -333,6 +333,45 @@ class TestAlertTile(UiTestCase):
             "Memory tile is pink although no swapping is occurring",
         )
 
+    def test_memory_alert_with_zero_swap_threshold(self):
+        """The memory swap threshold setting is usable: setting it to 0 makes
+        the Memory alert fire (pink Memory tile + Memory warning)."""
+        backup = h.backup_settings_db()
+        try:
+            self.app_proc.stop()
+            h.set_setting("mem_swap_threshold_kb_per_sec", "0")
+            proc = h.AppProcess().start()
+            try:
+                app, _ = h.wait_for_window_presented(timeout=20, pid=proc.proc.pid)
+                self.assertIsNotNone(app)
+                time.sleep(4.0)
+                texts = h.collect_texts(app)
+                self.assertTrue(
+                    any("Working memory is fully used" in t for t in texts),
+                    "Memory warning missing with swap threshold 0",
+                )
+                shot = h.screenshot()
+                im = Image.open(shot).convert("RGB")
+                wx, wy, ww, wd, _ = h.window_geometry()
+                x0 = wx + ww // 3 + 20
+                x1 = wx + 2 * ww // 3 - 20
+                y0, y1 = wy + 180, wy + wd - 150
+                pink = sum(
+                    1
+                    for y in range(y0, y1, 4)
+                    for x in range(x0, x1, 4)
+                    if _is_pink(im.getpixel((x, y)))
+                )
+                total = ((x1 - x0) // 4) * ((y1 - y0) // 4)
+                os.remove(shot)
+                self.assertGreater(pink, total * 0.15, "Memory alert tile is not pink")
+            finally:
+                proc.stop()
+        finally:
+            h.restore_settings_db(backup)
+            if backup is None and os.path.exists(h.DB_PATH):
+                os.remove(h.DB_PATH)
+
 
 def _is_pink(pixel):
     """True for the pink alert-tile background (251,228,228): high red, low

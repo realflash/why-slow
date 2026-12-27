@@ -634,6 +634,13 @@ pub fn is_looking(charts: &[PieChartData]) -> bool {
     charts.is_empty() || charts.iter().any(|c| c.smoothed_percent.is_none())
 }
 
+/// Whether the smoothed swap activity rate reaches the configured threshold
+/// (US-002). `smoothed_kb_per_sec` is the moving average of the per-refresh
+/// swap rate; `threshold_kb_per_sec` is the user setting.
+pub fn swap_alert_active(smoothed_kb_per_sec: f64, threshold_kb_per_sec: f64) -> bool {
+    smoothed_kb_per_sec >= threshold_kb_per_sec
+}
+
 fn rebuild_charts(state: &mut AppState) {
     use crate::core::categorize::categorize;
     use crate::core::evaluate::evaluate;
@@ -856,10 +863,23 @@ fn rebuild_charts(state: &mut AppState) {
     }
 
     // Evaluate alerts (Storage uses the auto threshold stored in chart.total).
-    // Memory alerts when swapping is occurring (US-002) rather than on a
-    // percentage threshold: active swapping is what makes the computer feel
-    // slow.
-    let swap_active = state.scanner.swap_bps() > 0;
+    // Memory alerts when sustained swap activity reaches the configured
+    // threshold (US-002): active swapping is what makes the computer feel
+    // slow. The raw per-tick rate moves in 4 KiB page steps (one page over a
+    // 2 s refresh ≈ 2 KB/s), so compare the moving average against a
+    // threshold comfortably above that granularity.
+    let swap_kb_per_sec = state.scanner.swap_bps() as f64 / 1024.0;
+    let smoothed_swap_kb_per_sec = {
+        let mut smoothers = state.smoothers.borrow_mut();
+        let smoother = smoothers
+            .entry("MemorySwap".to_string())
+            .or_insert_with(|| Smoother::new(5));
+        smoother.push(swap_kb_per_sec).unwrap_or(swap_kb_per_sec)
+    };
+    let swap_active = swap_alert_active(
+        smoothed_swap_kb_per_sec,
+        state.settings.borrow().mem_swap_threshold_kb_per_sec,
+    );
     evaluate(&mut charts, &state.settings.borrow(), swap_active);
     // US-001: flag a single application pinned to one core (possibly stuck).
     {
@@ -1981,6 +2001,10 @@ fn show_settings_dialog(state: &Rc<RefCell<AppState>>) {
         "CPU threshold (%):",
         &current.cpu_threshold_percent.to_string(),
     );
+    let swap_entry = add_row(
+        "Memory swap threshold (KB/s):",
+        &current.mem_swap_threshold_kb_per_sec.to_string(),
+    );
 
     let btn_box = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Horizontal)
@@ -2007,9 +2031,15 @@ fn show_settings_dialog(state: &Rc<RefCell<AppState>>) {
             .as_str()
             .parse::<f64>()
             .unwrap_or(current.cpu_threshold_percent);
+        let swap = swap_entry
+            .text()
+            .as_str()
+            .parse::<f64>()
+            .unwrap_or(current.mem_swap_threshold_kb_per_sec);
 
         let new_settings = crate::core::model::clamp_settings(&Settings {
             cpu_threshold_percent: cpu,
+            mem_swap_threshold_kb_per_sec: swap,
             window_width: current.window_width,
             window_height: current.window_height,
         });
@@ -2663,5 +2693,56 @@ mod tests {
         let segs = build_segments(&[("chrome".to_string(), 10.0)], 0.0, 3.0, 100.0);
         assert_eq!(segs[0].category, ProcessCategory::Background);
         assert_eq!(segs[0].colour, Some(BACKGROUND_COLOUR));
+    }
+
+    // --- US-002: swap-activity memory alert ---
+
+    #[test]
+    fn swap_alert_active_compares_smoothed_rate_to_threshold() {
+        use crate::core::model::DEFAULT_MEM_SWAP_THRESHOLD_KB_PER_SEC;
+        assert!(!swap_alert_active(
+            49.0,
+            DEFAULT_MEM_SWAP_THRESHOLD_KB_PER_SEC
+        ));
+        assert!(swap_alert_active(
+            50.0,
+            DEFAULT_MEM_SWAP_THRESHOLD_KB_PER_SEC
+        ));
+        assert!(swap_alert_active(
+            51.0,
+            DEFAULT_MEM_SWAP_THRESHOLD_KB_PER_SEC
+        ));
+        // Threshold 0 always alerts (experimentation / forced alert).
+        assert!(swap_alert_active(0.0, 0.0));
+    }
+
+    #[test]
+    fn swap_alert_ignores_single_tick_page_blip() {
+        // One 4 KiB page over a 2 s refresh is ~2 KB/s; the moving average
+        // over 5 ticks must stay below the default threshold.
+        use crate::core::model::DEFAULT_MEM_SWAP_THRESHOLD_KB_PER_SEC;
+        let mut s = Smoother::new(5);
+        let mut last = 0.0;
+        for v in [2.0, 0.0, 0.0, 0.0, 0.0] {
+            last = s.push(v).unwrap();
+        }
+        assert!(!swap_alert_active(
+            last,
+            DEFAULT_MEM_SWAP_THRESHOLD_KB_PER_SEC
+        ));
+    }
+
+    #[test]
+    fn swap_alert_triggers_for_sustained_activity() {
+        use crate::core::model::DEFAULT_MEM_SWAP_THRESHOLD_KB_PER_SEC;
+        let mut s = Smoother::new(5);
+        let mut last = 0.0;
+        for _ in 0..5 {
+            last = s.push(200.0).unwrap();
+        }
+        assert!(swap_alert_active(
+            last,
+            DEFAULT_MEM_SWAP_THRESHOLD_KB_PER_SEC
+        ));
     }
 }

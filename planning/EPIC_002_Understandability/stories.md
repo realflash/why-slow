@@ -23,9 +23,11 @@ As a user, I want Memory to be highlighted as an issue when physical RAM is exha
 - The occupied proportion of the memory pie reflects physical memory that is actively in use and not readily reclaimable: MemTotal minus MemAvailable. Cached and buffer memory that the kernel can reclaim counts as spare capacity, not as used memory.
 - Empty space in the memory pie represents spare physical memory and should never be bundled into any segment or forced to fill the pie.
 - The pie chart must never appear 100% full unless physical memory is actually at or near 100% exhausted.
-- The memory busier condition is "is swapping occurring?" (active swap-in/swap-out from /proc/vmstat) rather than a usage percentage threshold: active swapping is what makes the computer feel slow.
-- When swapping is occurring, the whole memory pie should be highlighted as a problem with a plain-language suggestion to close apps.
-- High physical memory usage without active swapping does not, by itself, highlight the memory pie.
+- The memory busy condition is "is swapping occurring?" — active swap-in/swap-out from /proc/vmstat — rather than a usage percentage threshold: active swapping is what makes the computer feel slow.
+- Swap activity is measured as a rate (KB/s) and smoothed over the same 3–5 refresh moving average as the chart values. The alert fires when the smoothed rate reaches a configurable threshold (default 50 KB/s), chosen comfortably above the 4 KiB page granularity over a 2 s refresh (~2 KB/s per page) so a single paged-in page does not trip it.
+- The swap threshold is a user setting (in KB/s) that can be changed in the Settings dialogue for experimentation.
+- When the swap threshold is reached, the whole memory pie should be highlighted as a problem with a plain-language suggestion to close apps.
+- High physical memory usage without significant swap activity does not, by itself, highlight the memory pie.
 
 ## US-003: Storage busy scenarios
 
