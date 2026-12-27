@@ -330,12 +330,46 @@ def wait_for_window_presented(timeout=20, pid=None):
     return None, None
 
 
+# Backups taken during UI tests that have not yet been restored. If the test
+# process is killed (e.g. `timeout` sends SIGTERM), restore them so a temporary
+# setting (like cpu_threshold_percent=0) never leaks into the user's DB.
+_outstanding_backups = set()
+
+
+def _restore_outstanding_backups(*_args):
+    for backup in list(_outstanding_backups):
+        try:
+            if backup and os.path.exists(backup):
+                shutil.copy2(backup, DB_PATH)
+                os.remove(backup)
+        except Exception:
+            pass
+        _outstanding_backups.discard(backup)
+    if _args:
+        # Called from a signal handler: exit after restoring.
+        os._exit(128 + (_args[0] if isinstance(_args[0], int) else 15))
+
+
+def _install_restore_hooks():
+    import atexit
+    import signal
+
+    atexit.register(_restore_outstanding_backups)
+    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        try:
+            signal.signal(sig, _restore_outstanding_backups)
+        except Exception:
+            pass
+
+
 def backup_settings_db():
     """Back up the real settings DB, returning path of the backup (or None)."""
+    _install_restore_hooks()
     if os.path.exists(DB_PATH):
         fd, path = tempfile.mkstemp(prefix="why-slow-db-", suffix=".bak")
         os.close(fd)
         shutil.copy2(DB_PATH, path)
+        _outstanding_backups.add(path)
         return path
     return None
 
@@ -344,6 +378,7 @@ def restore_settings_db(backup):
     if backup and os.path.exists(backup):
         shutil.copy2(backup, DB_PATH)
         os.remove(backup)
+        _outstanding_backups.discard(backup)
 
 
 def set_setting(key, value):
