@@ -510,12 +510,8 @@ fn make_chart_column(title: &str, description: &str, state: Rc<RefCell<AppState>
                     return;
                 }
             }
-            // Clicking empty space / non-app segment returns to the main view.
-            let new_target = toggle_drilldown(
-                state.drilldown_target.borrow().clone().as_deref(),
-                &click_title,
-            );
-            *state.drilldown_target.borrow_mut() = new_target;
+            // Clicking empty space or a System/Background segment in drilldown
+            // does nothing: stay in drilldown (the Return control closes it).
         } else {
             let new_target = toggle_drilldown(
                 state.drilldown_target.borrow().clone().as_deref(),

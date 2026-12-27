@@ -427,6 +427,25 @@ class TestDrilldownAndProperties(UiTestCase):
         for t in ("Processor", "Memory", "Storage"):
             self.assertIn(t, names)
 
+    def test_empty_area_click_in_drilldown_does_nothing(self):
+        """Clicking empty space (outside the pie) in drilldown must not
+        return to the main view and must not open anything."""
+        ret = self._drilldown_memory()
+        self.assertIsNotNone(ret, "drilldown did not activate")
+        wx, wy, ww, wd, _ = h.window_geometry()
+        # Left edge at mid-height: inside the chart drawing area but well
+        # outside the pie circle (empty space).
+        h.click_screen(wx + 30, wy + wd // 2)
+        time.sleep(1.0)
+        self.assertIsNotNone(
+            h.wait_for_node(self.app, "Return to all charts", timeout=1),
+            "clicking empty space exited drilldown",
+        )
+        self.assertIsNone(
+            h.find_node(self.app, name="Display name:", timeout=0.3),
+            "clicking empty space opened a properties dialog",
+        )
+
     def test_segment_click_opens_properties_dialog(self):
         ret = self._drilldown_memory()
         self.assertIsNotNone(ret, "drilldown did not activate")

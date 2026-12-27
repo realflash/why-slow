@@ -114,7 +114,7 @@ As a user, I want to click on a pie chart to expand it so I can see the individu
 - Left-clicking or right-clicking on a pie chart at the top level expands that pie to occupy the whole application space.
 - Right-click no longer opens a "Move to category" menu at the pie level; category changes are made through the "Manage Allocations" menu option instead.
 - When expanded, the larger pie makes individual segments and their labels easier to read.
-- Clicking again (or a close control) returns to the three-pie side-by-side view.
+- Clicking on empty space or on the System/Background segment in drill-down does nothing (it does not return to the main view). The close/return control is used to return to the three-pie side-by-side view.
 - A close/return control is always visible when in drill-down view so the user can explicitly return to the main three-pie view.
 - The drilldown works for all three charts: Processor, Memory, and Storage.
 - While expanded, the other two charts are hidden but continue to update in the background.

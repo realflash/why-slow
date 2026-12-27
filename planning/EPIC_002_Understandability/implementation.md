@@ -171,7 +171,7 @@ When a resource chart is alerted:
 ### US-008: Resource drilldown
 - Left or right click on a pie at top level expands it to full window.
 - Close/return control always visible in drilldown.
-- Clicking again returns to three-pie view.
+- Clicking empty space or a System/Background segment does nothing; the close/return control returns to the three-pie view.
 - Works for all three charts; hidden charts update in background.
 
 ### US-009: Pause button
