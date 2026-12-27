@@ -929,16 +929,78 @@ pub fn identities_for_segments(
         .collect()
 }
 
-/// Pie circle centre and radius for a drawing area of the given size.
-/// The pie fills the available space (leaving room for labels around it),
-/// rather than being capped to a small fraction of the smaller dimension.
-pub fn pie_geometry(width: f64, height: f64) -> (f64, f64, f64) {
+/// Parse a GTK/Pango font name (e.g. "Sans 10", "Cantarell 11", "Sans 12px")
+/// into its pixel size at 96 dpi. Sizes without a unit are points
+/// (1 pt = 96/72 px); sizes with a "px" suffix are used as-is. Falls back to
+/// Pango's default 10 pt if no size is present.
+pub fn font_name_size_px(font_name: &str) -> f64 {
+    let fd = gtk4::pango::FontDescription::from_string(font_name);
+    let size = fd.size();
+    if size > 0 {
+        let value = size as f64 / gtk4::pango::SCALE as f64;
+        if fd.is_size_absolute() {
+            value
+        } else {
+            value * 96.0 / 72.0
+        }
+    } else {
+        10.0 * 96.0 / 72.0
+    }
+}
+
+/// The system default UI font family and pixel size, from GtkSettings
+/// (`gtk-font-name`), so cairo-drawn text matches the rest of the UI and
+/// honours the desktop's font/accessibility settings.
+pub fn system_ui_font() -> (String, f64) {
+    // gtk4::Settings::default() panics if GTK has not been initialised (e.g.
+    // in plain unit tests); fall back to the default font in that case.
+    let name = if gtk4::is_initialized() {
+        gtk4::Settings::default()
+            .and_then(|s| s.gtk_font_name())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| "Sans 10".to_string())
+    } else {
+        "Sans 10".to_string()
+    };
+    let fd = gtk4::pango::FontDescription::from_string(&name);
+    let family = fd
+        .family()
+        .map(|f| f.to_string())
+        .filter(|f| !f.is_empty())
+        .unwrap_or_else(|| "Sans".to_string());
+    (family, font_name_size_px(&name))
+}
+
+/// Pixel size of the system default UI font.
+pub fn system_font_size_px() -> f64 {
+    system_ui_font().1
+}
+
+/// Distance (px) from the pie edge to the centre of a segment label.
+pub fn label_offset_px(font_px: f64) -> f64 {
+    font_px + 4.0
+}
+
+/// Room (px) to reserve inside the drawing area around the pie so the
+/// outside labels fit: the label offset plus its text height and margin.
+pub fn label_room_px(font_px: f64) -> f64 {
+    16.0 + 1.75 * font_px
+}
+
+/// Pie circle centre and radius for a drawing area of the given size, with a
+/// given label font size. The pie fills the available space (leaving room
+/// for labels around it).
+pub fn pie_geometry_for(width: f64, height: f64, font_px: f64) -> (f64, f64, f64) {
     let cx = width / 2.0;
     let cy = height / 2.0 - 8.0;
-    // Leave room inside the drawing area for labels (drawn at radius + 14)
-    // and their text height (~12px).
-    let radius = (width.min(height) / 2.0 - 34.0).max(10.0);
+    let radius = (width.min(height) / 2.0 - label_room_px(font_px)).max(10.0);
     (cx, cy, radius)
+}
+
+/// Pie circle centre and radius for a drawing area of the given size, using
+/// the system default UI font size for the label room.
+pub fn pie_geometry(width: f64, height: f64) -> (f64, f64, f64) {
+    pie_geometry_for(width, height, system_font_size_px())
 }
 
 /// Determine which pie segment (if any) is under the given coordinates in a
@@ -1423,17 +1485,25 @@ fn draw_pie_chart(cr: &cairo::Context, width: f64, height: f64, chart: &PieChart
     cr.arc(center_x, center_y, radius, 0.0, 2.0 * std::f64::consts::PI);
     let _ = cr.stroke();
     // Labels use the same wedge geometry so each label sits on its wedge.
+    // Use the system default UI font so labels match the rest of the UI and
+    // honour the desktop's font / accessibility settings.
+    let (font_family, font_px) = system_ui_font();
+    let label_offset = label_offset_px(font_px);
     for &(i, start, sweep) in &wedges {
         let seg = &chart.segments[i];
         if !segment_has_label(seg, sweep) {
             continue;
         }
         let mid = start + sweep / 2.0;
-        let lx = center_x + (radius + 14.0) * mid.cos();
-        let ly = center_y + (radius + 14.0) * mid.sin();
+        let lx = center_x + (radius + label_offset) * mid.cos();
+        let ly = center_y + (radius + label_offset) * mid.sin();
         cr.set_source_rgb(0.15, 0.15, 0.15);
-        cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Normal);
-        cr.set_font_size(10.0);
+        cr.select_font_face(
+            &font_family,
+            cairo::FontSlant::Normal,
+            cairo::FontWeight::Normal,
+        );
+        cr.set_font_size(font_px);
         let label = short_name(&seg.name);
         let extents = cr.text_extents(&label).expect("text extents");
         let w = extents.width();
@@ -1473,8 +1543,13 @@ fn draw_placeholder(cr: &cairo::Context, width: f64, height: f64, title: &str) {
     let _ = cr.arc(cx, cy, radius, 0.0, 2.0 * std::f64::consts::PI);
     let _ = cr.fill();
     cr.set_source_rgb(0.45, 0.45, 0.45);
-    cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Normal);
-    cr.set_font_size(13.0);
+    let (font_family, font_px) = system_ui_font();
+    cr.select_font_face(
+        &font_family,
+        cairo::FontSlant::Normal,
+        cairo::FontWeight::Normal,
+    );
+    cr.set_font_size(font_px);
     let extents = cr.text_extents(title).expect("text extents");
     let w = extents.width();
     let h = extents.height();
@@ -2545,28 +2620,57 @@ mod tests {
 
     #[test]
     fn pie_geometry_fills_the_smaller_dimension_less_label_room() {
+        // Tests use an explicit font size (the system font varies by machine).
+        let font_px = 10.0;
+        let room = label_room_px(font_px);
         // 3-pie column: width is the limiting dimension.
-        let (cx, cy, r) = pie_geometry(625.0, 700.0);
+        let (cx, cy, r) = pie_geometry_for(625.0, 700.0, font_px);
         assert_eq!(cx, 312.5);
         assert_eq!(cy, 342.0);
-        assert!((r - (625.0 / 2.0 - 34.0)).abs() < 1e-9);
+        assert!((r - (625.0 / 2.0 - room)).abs() < 1e-9);
 
         // Drilldown on a wide window: the chart spans the window width, so
         // height is the limiting dimension and the pie grows accordingly.
-        let (_, _, r_drill) = pie_geometry(1900.0, 730.0);
-        assert!((r_drill - (730.0 / 2.0 - 34.0)).abs() < 1e-9);
+        let (_, _, r_drill) = pie_geometry_for(1900.0, 730.0, font_px);
+        assert!((r_drill - (730.0 / 2.0 - room)).abs() < 1e-9);
         assert!(
             r_drill > r,
             "expanded chart must be larger than the 3-pie chart"
         );
         // The pie plus its label band fits inside the drawing area.
-        assert!(r_drill + 34.0 <= 730.0 / 2.0 + 1e-9);
+        assert!(r_drill + room <= 730.0 / 2.0 + 1e-9);
     }
 
     #[test]
     fn pie_geometry_never_returns_non_positive_radius() {
-        let (_, _, r) = pie_geometry(10.0, 10.0);
+        let (_, _, r) = pie_geometry_for(10.0, 10.0, 10.0);
         assert!(r >= 10.0);
+    }
+
+    #[test]
+    fn pie_geometry_leaves_more_room_for_larger_fonts() {
+        let (_, _, small) = pie_geometry_for(400.0, 400.0, 10.0);
+        let (_, _, large) = pie_geometry_for(400.0, 400.0, 20.0);
+        assert!(large < small, "larger label font needs more label room");
+    }
+
+    // --- System default UI font for label text ---
+
+    #[test]
+    fn font_name_size_px_converts_points_and_pixels() {
+        // "Sans 10" = 10 pt = 13.33 px at 96 dpi.
+        assert!((font_name_size_px("Sans 10") - 96.0 / 7.2).abs() < 0.01);
+        // A px suffix is already pixels (used for accessibility font sizes).
+        assert!((font_name_size_px("Sans 16px") - 16.0).abs() < 0.01);
+        // No size defaults to Pango's 10 pt.
+        assert!((font_name_size_px("Cantarell") - 96.0 / 7.2).abs() < 0.01);
+    }
+
+    #[test]
+    fn system_ui_font_returns_a_sane_family_and_pixel_size() {
+        let (family, px) = system_ui_font();
+        assert!(!family.is_empty());
+        assert!(px >= 6.0 && px <= 200.0, "unexpected font size {px}");
     }
 
     // --- US-013: stable segment order and colours ---
