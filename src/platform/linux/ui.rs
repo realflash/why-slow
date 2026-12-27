@@ -132,11 +132,7 @@ fn build_ui(app: &Application, state: Rc<RefCell<AppState>>) {
         .build();
     pause_content.append(&pause_icon);
     pause_content.append(&pause_label);
-    let pause_btn = gtk4::Button::builder()
-        .halign(gtk4::Align::Center)
-        .margin_top(6)
-        .margin_bottom(12)
-        .build();
+    let pause_btn = gtk4::Button::builder().halign(gtk4::Align::Center).build();
     pause_btn.set_child(Some(&pause_content));
     // Keep the Pause button at full contrast when the window is in the GTK
     // `:backdrop` state (unfocused at startup), instead of the theme dimming
@@ -282,20 +278,6 @@ fn build_ui(app: &Application, state: Rc<RefCell<AppState>>) {
         .build();
     box_.append(&looking_label);
 
-    // Close/return button for drilldown view (hidden by default).
-    let close_drill_btn = gtk4::Button::with_label("Return to all charts");
-    close_drill_btn.set_halign(gtk4::Align::Start);
-    let close_state = state.clone();
-    close_drill_btn.connect_clicked(move |_| {
-        close_state
-            .borrow_mut()
-            .drilldown_target
-            .borrow_mut()
-            .take();
-    });
-    close_drill_btn.set_visible(false);
-    box_.append(&close_drill_btn);
-
     let state_wp = state.clone();
     let warn_processor = make_warn_label("Processor", state_wp);
     let state_wm = state.clone();
@@ -307,8 +289,43 @@ fn build_ui(app: &Application, state: Rc<RefCell<AppState>>) {
     memory.append(&warn_memory);
     storage.append(&warn_storage);
 
+    // Close/return button for drilldown view (hidden by default). Sits next
+    // to the Pause button at the bottom centre so drilldown gets the full
+    // vertical space for the chart.
+    let close_icon = gtk4::Image::from_icon_name("go-previous-symbolic");
+    let close_label = gtk4::Label::new(Some("Return to all charts"));
+    let close_content = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Horizontal)
+        .spacing(6)
+        .halign(gtk4::Align::Center)
+        .build();
+    close_content.append(&close_icon);
+    close_content.append(&close_label);
+    let close_drill_btn = gtk4::Button::builder().halign(gtk4::Align::Center).build();
+    close_drill_btn.set_child(Some(&close_content));
+    close_drill_btn.add_css_class("pause-button");
+    let close_state = state.clone();
+    close_drill_btn.connect_clicked(move |_| {
+        close_state
+            .borrow_mut()
+            .drilldown_target
+            .borrow_mut()
+            .take();
+    });
+    close_drill_btn.set_visible(false);
+
+    let bottom_bar = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Horizontal)
+        .spacing(24)
+        .halign(gtk4::Align::Center)
+        .margin_top(6)
+        .margin_bottom(12)
+        .build();
+    bottom_bar.append(&close_drill_btn);
+    bottom_bar.append(&pause_btn);
+
     outer.append(&box_);
-    outer.append(&pause_btn);
+    outer.append(&bottom_bar);
     window.set_child(Some(&outer));
     window.present();
 
@@ -374,15 +391,17 @@ fn build_ui(app: &Application, state: Rc<RefCell<AppState>>) {
             match t.as_str() {
                 "Processor" => {
                     proc_area.set_width_request(600);
-                    proc_area.set_height_request(600);
+                    // No fixed height minimum: let the chart expand to fill
+                    // the space left above the bottom button bar.
+                    proc_area.set_height_request(-1);
                 }
                 "Memory" => {
                     mem_area.set_width_request(600);
-                    mem_area.set_height_request(600);
+                    mem_area.set_height_request(-1);
                 }
                 "Storage" => {
                     stor_area.set_width_request(600);
-                    stor_area.set_height_request(600);
+                    stor_area.set_height_request(-1);
                 }
                 _ => {}
             }
