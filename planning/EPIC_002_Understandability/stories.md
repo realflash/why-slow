@@ -64,6 +64,7 @@ As a user, I want the pie charts to update smoothly so I can tell what is happen
 - Short bursts that last only one refresh do not cause a slice to jump to 100% and then collapse to 0% on the next refresh.
 - Sustained load is still reflected within a few seconds, so the app remains responsive to real changes.
 - Empty space continues to represent spare capacity: smoothing must not push the pie to appear 100% full unless sustained usage is actually at or near capacity.
+- Smoothing must not cause segments to jump position or change colour between refreshes (see US-013).
 
 ## US-005: Traditional menu bar
 
@@ -156,9 +157,27 @@ As a user, I want warnings to be impossible to miss so I immediately know which 
 
 ### Acceptance criteria
 
-- Red is never used as a pie chart colour except for alerted segments where an application is considered a problem (for example, an application using all of a processor).
+- Red is never used as a pie chart colour except for alerted segments where an application is considered a problem (for example, an application using all of a processor). Non-alerted segments keep their stable normal colours (see US-013).
 - An alerted segment shows specific warning text such as "Application x is using all of a processor. Possibly stuck."
 - When a warning is displayed, the whole pie segment area of the screen has its background colour changed to pink.
 - Warning text is displayed in bold.
 - The warning presentation looks like a tile encompassing the resource title, explanation, pie chart, and warning text.
 - Warnings appear for all three resources: Processor, Memory, and Storage.
+
+## US-013: Stable segment order and colours
+
+As a user, I want each application's segment to stay in the same place and keep the same colour between refreshes so I can track what is happening without re-learning the chart every 2 seconds.
+
+### Acceptance criteria
+
+- System and Background segments keep fixed positions (System first, then Background) and fixed colours (System blue-ish, Background green-ish) in every chart.
+- The System and Background segments are ordered and coloured independently of any usage value.
+- User application segments are sized using the resource that chart represents (Processor: CPU, Memory: memory, Storage: disk); a chart's segment sizes are not ordered by the usage of a different resource.
+- A user application's position (order) in the pie does not change from one refresh to the next just because its usage went up or down: once an application has a place in the order it keeps that place for the rest of the session.
+- New applications appearing for the first time are added to the order without moving existing applications.
+- An application whose usage momentarily drops to zero (or is briefly not running) keeps its place and colour, so it does not shift other segments when it returns.
+- Each user application has a stable colour that does not change between refreshes; the same application uses the same colour in all three charts.
+- Adjacent segments are not given the same colour, so neighbouring slices remain distinguishable.
+- No application is assigned the System or Background colour, and the number of applications is not limited by the palette size (colours are extended rather than wrapped onto existing/neighbouring ones).
+- The only colour change for a segment is the US-011 alert handling: the alerted segment turns red (and back to its normal colour when no longer alerted).
+- The stable order and colour apply in both the three-pie view and drill-down view.

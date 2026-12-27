@@ -135,6 +135,21 @@ Each row is a story from `stories.md`. For each acceptance criterion (AC), the m
 | Per-device combined into system threshold | Unit test: combine multiple devices' thresholds into one system-wide value | None | Unit (`platform/linux/proc.rs`) |
 | Conservative default when no info | Unit test: missing /sys or diskstats → fallback default used | None | Unit (`platform/linux/proc.rs`) |
 
+## US-013: Stable segment order and colours
+
+| AC | New tests | Changed tests | Where |
+|----|-----------|---------------|-------|
+| System/Background fixed position and colour | Unit test: System is first, Background second in every chart, with fixed colours | Existing build_*_segments tests remain valid | Unit (`platform/linux/ui.rs`) |
+| Order independent of CPU sorting | Unit test: user segment order unchanged when CPU values change between refreshes | Replace any test assuming order-by-CPU | Unit (`platform/linux/ui.rs`) |
+| Sizes use the chart's own resource (not CPU ordering for Memory/Storage) | Integration test: Memory pie segment sizes derived from memory, order from stable order | None | Integration |
+| Persistent order: existing apps keep slots, new apps appended | Unit test: feed two refreshes with a new app and a dropped app → existing slots unchanged, new app appended, dropped app's slot retained | None | Unit (`platform/linux/ui.rs`) |
+| Zero-usage app keeps slot/colour | Unit test: app usage 0 → still in order, colour unchanged | None | Unit (`platform/linux/ui.rs`) |
+| Stable per-app colour across refreshes and charts | Unit test: colour(identity) same across refreshes/charts | None | Unit (`platform/linux/ui.rs`) |
+| Adjacent segments differ in colour | Unit test: generated order has no equal adjacent colour | None | Unit (`platform/linux/ui.rs`) |
+| Never System/Background colour; palette extended | Unit test: more apps than palette → colours extend, none equal System/Background | Existing palette wrap tests changed | Unit (`platform/linux/ui.rs`) |
+| Alert red overrides only when alerted | Unit test: alerted segment red, reverts to its stable colour when not alerted | Existing US-011 tests remain valid | Unit (`platform/linux/ui.rs`) |
+| Same in 3-pie and drilldown | UI test: capture two refreshes, assert segment order/colour stable; drilldown same | None | UI/E2E (snapshot) |
+
 ---
 
 ## How existing tests change
@@ -155,7 +170,7 @@ Each row is a story from `stories.md`. For each acceptance criterion (AC), the m
 
 ## Test levels
 
-1. **Unit tests** (`cargo test`): core logic — smoothing ring buffer, threshold evaluation, DB schema (app_properties), /sys and /proc/diskstats parsing, category merge/archive.
+1. **Unit tests** (`cargo test`): core logic — smoothing ring buffer, threshold evaluation, DB schema (app_properties), /sys and /proc/diskstats parsing, category merge/archive, stable segment order and colours.
 2. **Integration tests** (`tests/integration.rs`): cross-module pipeline — save properties → immediate pie redraw, drilldown state transitions, pause/resume freeze.
 3. **UI tests** (headless GTK + Xvfb): render three pies, menu bar, drilldown expansion/return, Looking... state, pause button, pink warning tiles, bold warning text.
 4. **E2E tests** (dogtail/ydotool): left/right-click segment → drilldown, click properties window controls, save/cancel/merge flows.

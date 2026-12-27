@@ -102,6 +102,22 @@ The disk rate is **not** user-configurable in the settings dialogue.
 - User: per-app colours from palette
 - Red: **only** used for alerted segments (never for normal segments)
 - Non-alerted segments use their normal category colours regardless of size
+- Colours are assigned per application identity and remain stable between refreshes (US-013)
+
+### Stable segment order and colours (US-013)
+
+- System and Background come first, in that fixed order, with fixed colours.
+- User applications are kept in a persistent order held in app state: existing
+  applications keep their slot; new ones are appended; an application that
+  drops to zero usage keeps its slot (its wedge simply has zero sweep).
+- A user application's colour is fixed for the session (per launch identity),
+  assigned so it is not the System/Background colour and differs from adjacent
+  segments; never wrapped by index. If the palette runs out, new colours are
+  generated.
+- Segment sizes still come from each chart's own resource (Processor CPU,
+  Memory memory, Storage disk); order is not derived from any usage value.
+- Alert red is applied at draw time only and reverts to the segment's stable
+  colour when no longer alerted.
 
 ### Warning presentation (US-011)
 
@@ -175,6 +191,14 @@ When a resource chart is alerted:
 - /sys bus info + rotational detection + /proc/diskstats observed peak.
 - Fallback conservative default.
 
+### US-013: Stable segment order and colours
+- Persistent per-app order in `AppState` (kept across refreshes; zero-usage apps
+  keep their slot; new apps appended).
+- Per-identity colour cache in `AppState`; colours avoid System/Background and
+  adjacent duplicates; palette extended when exhausted.
+- Sizes remain per-chart from that chart's own resource; order no longer sorted
+  by CPU.
+
 ## Build and distribution
 
 - No new dependencies beyond Epic 1 (gtk4, glib, rusqlite, serde, cairo-rs, libc).
@@ -186,5 +210,6 @@ When a resource chart is alerted:
 - Unit tests for moving-average ring buffer (smoothing, burst rejection, convergence).
 - Unit tests for disk threshold estimation from synthetic /sys and /proc/diskstats data.
 - Unit tests for app properties merge/archive logic.
+- Unit tests for stable segment order and colours (US-013).
 - Integration tests for drilldown state transitions, pause/resume, Looking... state.
 - Existing Epic 1 tests remain valid; pie total now = capacity not sum-of-used.
