@@ -1,8 +1,9 @@
 use crate::core::model::{AppAllocation, ProcessCategory, ProcessInfo};
 
 /// Find the stored allocation that a process belongs to, matching by
-/// launch_identity or by binary (path or file name; US-010 says one app can
-/// have many binaries — merged apps list the merged binaries here).
+/// launch_identity or by binary entry (US-007: bare binary names match any
+/// path, paths match exactly, `*` is a greedy wildcard; US-010 says one app
+/// can have many binaries — merged apps list the merged binaries here).
 pub fn matching_allocation<'a>(
     proc: &ProcessInfo,
     allocations: &'a [AppAllocation],
@@ -12,12 +13,72 @@ pub fn matching_allocation<'a>(
     allocations.iter().find(|alloc| {
         alloc.os == os
             && (alloc.launch_identity == proc.launch_identity
-                || alloc.binaries.iter().any(|b| {
-                    // Entries may be full binary paths (as pre-filled in the
-                    // properties window) or bare binary names.
-                    b == &proc.binary_path || b == binary_name
-                }))
+                || alloc
+                    .binaries
+                    .iter()
+                    .any(|b| binary_entry_matches(b, &proc.binary_path, binary_name)))
     })
+}
+
+/// Greedy glob-style wildcard match: `*` matches zero or more of any
+/// character; every other character matches literally (case-sensitive).
+/// Backtracks to the most recent `*` when a match fails.
+pub fn wildcard_match(pattern: &str, text: &str) -> bool {
+    let p: Vec<char> = pattern.chars().collect();
+    let t: Vec<char> = text.chars().collect();
+    let mut pi = 0usize;
+    let mut ti = 0usize;
+    let mut star: Option<usize> = None;
+    let mut star_text = 0usize;
+    while ti < t.len() {
+        if pi < p.len() && p[pi] == t[ti] {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star = Some(pi);
+            pi += 1;
+            star_text = ti;
+        } else if let Some(s) = star {
+            pi = s + 1;
+            star_text += 1;
+            ti = star_text;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+/// Whether a binary entry from an app definition matches a process's binary
+/// path (US-007).
+///
+/// * A bare binary name (no path separator) matches the process binary's file
+///   name wherever it is located.
+/// * A path entry (contains `/`) with no wildcard matches the exact binary
+///   path only.
+/// * If the entry contains `*`, each `*` is a greedy wildcard: a path entry
+///   is matched against the full binary path, a bare name against the binary
+///   file name. Multiple `*`s are all wildcards; matching is case-sensitive.
+pub fn binary_entry_matches(entry: &str, binary_path: &str, binary_name: &str) -> bool {
+    let entry = entry.trim();
+    if entry.is_empty() {
+        return false;
+    }
+    let is_path_entry = entry.contains('/');
+    if entry.contains('*') {
+        if is_path_entry {
+            wildcard_match(entry, binary_path)
+        } else {
+            wildcard_match(entry, binary_name)
+        }
+    } else if is_path_entry {
+        entry == binary_path
+    } else {
+        entry == binary_name
+    }
 }
 
 /// Resolve the application identity a process belongs to: the launch_identity
@@ -496,5 +557,147 @@ mod tests {
         // A process whose binary isn't listed keeps its own identity.
         let other = make_proc(2, "/usr/bin/other", "other", true, 1.0, 0, 0, 0);
         assert_eq!(resolve_app_identity(&other, &[target], "linux"), "other");
+    }
+
+    // --- US-007: wider binary matching ---
+
+    fn alloc_with_binaries(bins: &[&str]) -> AppAllocation {
+        AppAllocation {
+            id: None,
+            launch_identity: "app".to_string(),
+            category: ProcessCategory::User,
+            os: "linux".to_string(),
+            normal_ram_mb: None,
+            override_source: OverrideSource::User,
+            display_name: None,
+            archived: false,
+            merged_into: None,
+            binaries: bins.iter().map(|b| b.to_string()).collect(),
+        }
+    }
+
+    #[test]
+    fn bare_binary_name_matches_any_path() {
+        let alloc = alloc_with_binaries(&["chrome"]);
+        for path in ["/opt/google/chrome/chrome", "/usr/bin/chrome", "chrome"] {
+            let p = make_proc(1, path, "chrome", true, 1.0, 0, 0, 0);
+            assert_eq!(
+                categorize(&p, &[alloc.clone()], "linux"),
+                ProcessCategory::User,
+                "bare name should match {path}"
+            );
+        }
+    }
+
+    #[test]
+    fn explicit_path_binary_entry_matches_exact_path_only() {
+        let alloc = alloc_with_binaries(&["/opt/google/chrome/chrome"]);
+        let exact = make_proc(1, "/opt/google/chrome/chrome", "chrome", true, 1.0, 0, 0, 0);
+        assert_eq!(
+            categorize(&exact, &[alloc.clone()], "linux"),
+            ProcessCategory::User
+        );
+        // Same binary name, different path → no match (falls back to rules:
+        // has_gui_window=true → User, so use a category that differs).
+        let mut a = alloc.clone();
+        a.category = ProcessCategory::System;
+        let other_path = make_proc(1, "/usr/local/bin/chrome", "chrome", true, 1.0, 0, 0, 0);
+        assert_eq!(
+            categorize(&other_path, &[a], "linux"),
+            ProcessCategory::User
+        );
+    }
+
+    #[test]
+    fn wildcard_in_path_matches_greedily() {
+        let alloc = alloc_with_binaries(&["/opt/*/chrome"]);
+        let p = make_proc(1, "/opt/google/chrome/chrome", "chrome", true, 1.0, 0, 0, 0);
+        assert_eq!(categorize(&p, &[alloc], "linux"), ProcessCategory::User);
+        assert!(wildcard_match("/opt/*/chrome", "/opt/google/chrome/chrome"));
+        assert!(wildcard_match("*.log", "app.log"));
+        // `*` can match zero characters.
+        assert!(wildcard_match("/opt/*chrome", "/opt/chrome"));
+        assert!(!wildcard_match("/opt/*/chrome", "/opt/google/other"));
+    }
+
+    #[test]
+    fn wildcard_in_binary_name_matches_binary_name() {
+        let alloc = alloc_with_binaries(&["chrome*"]);
+        let p = make_proc(
+            1,
+            "/opt/google/chrome/chrome-sandbox",
+            "chrome-sandbox",
+            true,
+            1.0,
+            0,
+            0,
+            0,
+        );
+        assert_eq!(
+            categorize(&p, &[alloc.clone()], "linux"),
+            ProcessCategory::User
+        );
+        let star_both = alloc_with_binaries(&["*chrome*"]);
+        let p2 = make_proc(1, "/usr/bin/chrome", "chrome", true, 1.0, 0, 0, 0);
+        assert_eq!(
+            categorize(&p2, &[star_both], "linux"),
+            ProcessCategory::User
+        );
+    }
+
+    #[test]
+    fn wildcard_matching_supports_multiple_stars_and_is_case_sensitive() {
+        assert!(wildcard_match("*chr*me*", "chrome"));
+        assert!(wildcard_match("**", "anything"));
+        assert!(wildcard_match("*", ""));
+        assert!(!wildcard_match("Chrome", "chrome"));
+        assert!(!wildcard_match("/opt/*/Chrome", "/opt/google/chrome"));
+    }
+
+    #[test]
+    fn binary_entry_matches_handles_blank_and_path_variants() {
+        assert!(!binary_entry_matches("", "/usr/bin/app", "app"));
+        assert!(!binary_entry_matches("   ", "/usr/bin/app", "app"));
+        assert!(binary_entry_matches("app", "/usr/bin/app", "app"));
+        assert!(binary_entry_matches("/usr/bin/app", "/usr/bin/app", "app"));
+        assert!(!binary_entry_matches(
+            "/usr/bin/app",
+            "/usr/local/bin/app",
+            "app"
+        ));
+        assert!(binary_entry_matches(
+            "/usr/*/app",
+            "/usr/local/bin/app",
+            "app"
+        ));
+        assert!(binary_entry_matches(
+            "app*",
+            "/usr/bin/app-helper",
+            "app-helper"
+        ));
+    }
+
+    #[test]
+    fn wildcard_and_bare_name_entries_resolve_app_identity_like_exact() {
+        let mut alloc = alloc_with_binaries(&["*/nxrunner*"]);
+        alloc.launch_identity = "/usr/bin/nxserver".to_string();
+        let runner = make_proc(
+            1,
+            "/usr/NX/bin/nxrunner.bin",
+            "nxrunner.bin",
+            true,
+            1.0,
+            0,
+            0,
+            0,
+        );
+        assert_eq!(
+            categorize(&runner, &[alloc.clone()], "linux"),
+            ProcessCategory::User
+        );
+        assert_eq!(
+            resolve_app_identity(&runner, &[alloc], "linux"),
+            "/usr/bin/nxserver"
+        );
     }
 }

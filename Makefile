@@ -32,3 +32,4 @@ fmt:
 # Requires: xvfb, python3-dogtail (pyatspi), imagemagick, libxtst, a window manager.
 ui-test: build
 	python3 tests/ui/test_epic2_ui.py
+	python3 tests/ui/test_epic3_ui.py

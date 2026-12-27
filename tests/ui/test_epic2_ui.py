@@ -684,29 +684,25 @@ class TestDrilldownAndProperties(UiTestCase):
             self.assertIsNotNone(merge_dialog, "merge targets dialog did not open")
             source_identity = merge_dialog[len("Merge ") :].rsplit(" into", 1)[0]
 
-            # Pick any merge-target button in the merge dialog.
-            reserved = {
-                "Cancel",
-                "Save",
-                "Merge…",
-                "Add binary",
-                "File",
-                "View",
-                "Settings",
-                "Help",
-                "Pause",
-                "Return to all charts",
-            }
-            target = None
-            for n in h._walk(self.app):
+            # Select an entry in the shared app list (single selection via the
+            # list's AT-SPI Selection) and confirm the merge.
+            import pyatspi
+
+            items = [n for n in h._walk(self.app) if n.getRoleName() == "list item"]
+            visible = []
+            for it in items:
                 try:
-                    if n.getRoleName() == "push button" and n.name and n.name not in reserved:
-                        target = n
-                        break
+                    if it.getState().contains(pyatspi.STATE_SHOWING):
+                        visible.append(it)
                 except Exception:
                     continue
-            self.assertIsNotNone(target, "no merge target entries listed")
-            h.press(target)
+            self.assertTrue(visible, "no merge target entries listed")
+            sel = visible[0].parent.querySelection()
+            sel.selectChild(visible[0].getIndexInParent())
+            time.sleep(0.5)
+            merge_go = h.find_node(self.app, "Merge into selected app", role="push button", timeout=2)
+            self.assertIsNotNone(merge_go, "merge confirm button missing")
+            h.press(merge_go)
             time.sleep(1.0)
 
             conn = sqlite3.connect(h.DB_PATH)

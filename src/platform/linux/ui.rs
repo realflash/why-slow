@@ -1,5 +1,7 @@
 use crate::core::db::DefinitionsDb;
-use crate::core::model::{AlertState, PieChartData, ProcessCategory, Settings, Smoother};
+use crate::core::model::{
+    AlertState, AppAllocation, PieChartData, ProcessCategory, Settings, Smoother,
+};
 use crate::platform::linux::proc::ProcessScanner;
 use gdk4 as gdk;
 use gtk4::{prelude::*, Application, ApplicationWindow, DrawingArea, GestureClick};
@@ -1598,23 +1600,22 @@ fn show_about_dialog(state: &Rc<RefCell<AppState>>) {
     dialog.present();
 }
 
-/// Show a dialog to view and manage stored process allocations (US-007).
-/// Allows editing category and normal RAM, and deleting allocations.
+/// App definitions dialog (US-006): the shared app list (System/Background
+/// checkboxes off by default, scrollable list ordered by display name, filter
+/// box, single selection). Selecting an entry opens the Application properties
+/// editing window (same as from a drilldown segment).
 fn show_allocation_manager(state: &Rc<RefCell<AppState>>) {
-    let allocations = match state.borrow().db.load_allocations(&state.borrow().os) {
-        Ok(a) => a,
-        Err(_) => Vec::new(),
-    };
+    let os = state.borrow().os.clone();
+    let allocations = state.borrow().db.load_allocations(&os).unwrap_or_default();
 
     let dialog = gtk4::Dialog::builder()
-        .title("Manage Allocations")
+        .title("App definitions")
         .modal(true)
         .destroy_with_parent(true)
         .default_width(600)
-        .default_height(400)
+        .default_height(480)
         .build();
     set_transient_parent(&dialog, state);
-
     let content = dialog.content_area();
     content.set_margin_top(12);
     content.set_margin_bottom(12);
@@ -1623,127 +1624,69 @@ fn show_allocation_manager(state: &Rc<RefCell<AppState>>) {
     content.set_spacing(8);
 
     let hint = gtk4::Label::builder()
-        .label("Stored category overrides. Changing a category takes effect on the next refresh.")
+        .label("Select an application to edit its definition.")
         .halign(gtk4::Align::Start)
         .wrap(true)
         .build();
     content.append(&hint);
 
-    let scrolled = gtk4::ScrolledWindow::builder()
-        .hexpand(true)
-        .vexpand(true)
-        .build();
-    content.append(&scrolled);
-
-    let list_box = gtk4::ListBox::builder()
-        .selection_mode(gtk4::SelectionMode::None)
-        .build();
-    scrolled.set_child(Some(&list_box));
-
-    let state_ref = state.clone();
-    for alloc in allocations {
-        let row = gtk4::ListBoxRow::builder()
-            .activatable(false)
-            .selectable(false)
-            .build();
-        let row_box = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Vertical)
-            .spacing(4)
-            .margin_top(6)
-            .margin_bottom(6)
-            .margin_start(8)
-            .margin_end(8)
-            .build();
-
-        let id_label = gtk4::Label::builder()
-            .label(&alloc.launch_identity)
-            .halign(gtk4::Align::Start)
-            .build();
-        id_label.set_markup(&format!("<b>{}</b>", alloc.launch_identity));
-        row_box.append(&id_label);
-
-        let cat_label = gtk4::Label::builder()
-            .label(&format!("Category: {}", alloc.category.label()))
-            .halign(gtk4::Align::Start)
-            .build();
-        row_box.append(&cat_label);
-
-        let ram_label = gtk4::Label::builder()
-            .label(&format!(
-                "Normal RAM: {}",
-                alloc
-                    .normal_ram_mb
-                    .map_or_else(|| "not set".to_string(), |m| format!("{} MB", m))
-            ))
-            .halign(gtk4::Align::Start)
-            .build();
-        row_box.append(&ram_label);
-
-        let btn_box = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Horizontal)
-            .spacing(6)
-            .hexpand(true)
-            .halign(gtk4::Align::End)
-            .build();
-
-        for (cat_label_txt, cat) in [
-            ("User", ProcessCategory::User),
-            ("Background", ProcessCategory::Background),
-            ("System", ProcessCategory::System),
-        ] {
-            let s = state_ref.clone();
-            let li = alloc.launch_identity.clone();
-            let os = state_ref.borrow().os.clone();
-            let btn = gtk4::Button::with_label(cat_label_txt);
-            btn.connect_clicked(move |_| {
-                let mut st = s.borrow_mut();
-                let _ = st.db.upsert_allocation(&crate::core::model::AppAllocation {
-                    id: None,
-                    launch_identity: li.clone(),
-                    category: cat,
-                    os: os.clone(),
-                    normal_ram_mb: None,
-                    override_source: crate::core::model::OverrideSource::User,
-                    display_name: None,
-                    archived: false,
-                    merged_into: None,
-                    binaries: vec![],
-                });
-                rebuild_charts(&mut *st);
-            });
-            btn_box.append(&btn);
-        }
-
-        let del_state = state_ref.clone();
-        let del_li = alloc.launch_identity.clone();
-        let del_os = state_ref.borrow().os.clone();
-        let del_btn = gtk4::Button::with_label("Delete");
-        del_btn.add_css_class("destructive");
-        del_btn.connect_clicked(move |_| {
-            let mut st = del_state.borrow_mut();
-            let _ = st.db.delete_allocation(&del_li, &del_os);
-            rebuild_charts(&mut *st);
-        });
-        btn_box.append(&del_btn);
-
-        row_box.append(&btn_box);
-        row.set_child(Some(&row_box));
-        list_box.append(&row);
-    }
+    let (panel_box, panel) = build_app_list_panel(&allocations);
+    content.append(&panel_box);
 
     let close_btn = gtk4::Button::with_label("Close");
+    close_btn.set_halign(gtk4::Align::End);
     let dlg_close = dialog.clone();
     close_btn.connect_clicked(move |_| {
         dlg_close.close();
     });
     content.append(&close_btn);
 
+    // Selecting an entry opens the Application properties editing window.
+    // Once it closes, refresh the definitions list with current data.
+    {
+        let state_sel = state.clone();
+        let rows_sel = panel.rows.clone();
+        let list = panel.list_box.clone();
+        let dlg_refresh = dialog.clone();
+        panel.list_box.connect_row_selected(move |list, row| {
+            let Some(row) = row else { return };
+            let idx = row.index() as usize;
+            let Some((alloc, _, _)) = rows_sel.get(idx) else {
+                return;
+            };
+            let identity = alloc.launch_identity.clone();
+            // Clear selection so the entry can be selected again later.
+            list.unselect_all();
+            let st = state_sel.clone();
+            let props = show_application_properties(&st, &identity);
+            let st_closed = state_sel.clone();
+            let dlg_c = dlg_refresh.clone();
+            props.connect_destroy(move |_| {
+                // Only refresh while the app's main window is still open (not
+                // during application shutdown).
+                let main_alive = st_closed
+                    .borrow()
+                    .main_window
+                    .borrow()
+                    .as_ref()
+                    .map(|w| w.is_visible())
+                    .unwrap_or(false);
+                if !main_alive {
+                    return;
+                }
+                // Refresh the definitions dialog: close and reopen with the
+                // latest allocations (names/categories may have changed).
+                close_dialog(&dlg_c);
+                show_allocation_manager(&st_closed);
+            });
+        });
+        let _ = list;
+    }
+
     dialog.present();
+    panel.filter_entry.grab_focus();
 }
 
-/// Show the Application properties window for an application (US-010):
-/// editable display name, category drop-down, binary list (add/edit/delete),
-/// Merge, Save, and Cancel.
 /// Default display name for the Application properties window: just the
 /// binary name (file name of the binary path), not the full path/launch
 /// identity. E.g. "/usr/bin/cinnamon" → "cinnamon";
@@ -1758,7 +1701,13 @@ pub fn default_display_name(launch_identity: &str) -> String {
         .to_string()
 }
 
-fn show_application_properties(state: &Rc<RefCell<AppState>>, launch_identity: &str) {
+/// Show the Application properties window for an application (US-010):
+/// editable display name, category drop-down, binary list (add/edit/delete),
+/// Merge, Save, and Cancel.
+fn show_application_properties(
+    state: &Rc<RefCell<AppState>>,
+    launch_identity: &str,
+) -> gtk4::Dialog {
     let os = state.borrow().os.clone();
     let allocations = state.borrow().db.load_allocations(&os).unwrap_or_default();
     let existing = allocations
@@ -1964,15 +1913,207 @@ fn show_application_properties(state: &Rc<RefCell<AppState>>, launch_identity: &
     content.append(&btn_box);
 
     dialog.present();
+    dialog
 }
 
-/// Close a Dialog (gtk4::Dialog has close()).
-fn close_dialog(dialog: &gtk4::Dialog) {
-    dialog.close();
+/// Display label for an app-list entry (US-003): the display name if set,
+/// else the binary name (file name of the launch identity's binary path).
+pub fn app_list_label(alloc: &AppAllocation) -> String {
+    if let Some(name) = alloc.display_name.as_deref() {
+        if !name.trim().is_empty() {
+            return name.to_string();
+        }
+    }
+    default_display_name(&alloc.launch_identity)
 }
 
-/// Merge target selection dialog (US-010): presents the other application
-/// definitions; selecting one merges the source app into it.
+/// Whether an allocation passes the System/Background visibility checkboxes
+/// (US-001/US-002). User entries are always visible.
+pub fn app_visible_with_checkboxes(
+    alloc: &AppAllocation,
+    show_system: bool,
+    show_background: bool,
+) -> bool {
+    match alloc.category {
+        ProcessCategory::System => show_system,
+        ProcessCategory::Background => show_background,
+        ProcessCategory::User => true,
+    }
+}
+
+/// Filter matching (US-004): case-insensitive substring match against the
+/// display label, any binary name, or any binary path in the binary list.
+pub fn app_matches_filter(alloc: &AppAllocation, label: &str, filter: &str) -> bool {
+    let f = filter.trim().to_lowercase();
+    if f.is_empty() {
+        return true;
+    }
+    let contains = |s: &str| s.to_lowercase().contains(&f);
+    if contains(label) {
+        return true;
+    }
+    alloc.binaries.iter().any(|b| {
+        if contains(b) {
+            return true;
+        }
+        // Also match on the binary name component of a path entry.
+        let name = std::path::Path::new(b)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(b);
+        contains(name)
+    })
+}
+
+/// Sorted app-list entries: alphabetical by display label (case-insensitive),
+/// then by launch identity for a stable deterministic order (US-003).
+pub fn sorted_app_list(allocations: &[AppAllocation]) -> Vec<AppAllocation> {
+    let mut list: Vec<AppAllocation> = allocations.to_vec();
+    list.sort_by(|a, b| {
+        let la = app_list_label(a).to_lowercase();
+        let lb = app_list_label(b).to_lowercase();
+        la.cmp(&lb)
+            .then_with(|| a.launch_identity.cmp(&b.launch_identity))
+    });
+    list
+}
+
+/// Shared app-list panel (US-001–US-004): filter box, System/Background
+/// visibility checkboxes (unchecked by default), a scrollable single-selection
+/// list ordered by display name, and an empty-state label.
+struct AppListPanel {
+    filter_entry: gtk4::SearchEntry,
+    list_box: gtk4::ListBox,
+    rows: Rc<Vec<(AppAllocation, String, gtk4::ListBoxRow)>>,
+}
+
+/// Build the shared app-list panel for a dialog.
+fn build_app_list_panel(allocations: &[AppAllocation]) -> (gtk4::Box, AppListPanel) {
+    let panel_box = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .spacing(6)
+        .hexpand(true)
+        .vexpand(true)
+        .build();
+
+    // Filter box (US-004).
+    let filter_entry = gtk4::SearchEntry::builder()
+        .placeholder_text("Filter by name or binary…")
+        .hexpand(true)
+        .build();
+    panel_box.append(&filter_entry);
+
+    // Visibility checkboxes (US-001/US-002), unchecked by default.
+    let check_row = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Horizontal)
+        .spacing(12)
+        .build();
+    let show_system = gtk4::CheckButton::with_label("Show System apps");
+    show_system.set_active(false);
+    let show_background = gtk4::CheckButton::with_label("Show Background apps");
+    show_background.set_active(false);
+    check_row.append(&show_system);
+    check_row.append(&show_background);
+    panel_box.append(&check_row);
+
+    // Scrollable, single-selection list (US-003).
+    let scrolled = gtk4::ScrolledWindow::builder()
+        .hexpand(true)
+        .vexpand(true)
+        .min_content_height(200)
+        .build();
+    panel_box.append(&scrolled);
+
+    let list_box = gtk4::ListBox::builder()
+        .selection_mode(gtk4::SelectionMode::Single)
+        .build();
+    scrolled.set_child(Some(&list_box));
+
+    let mut rows: Vec<(AppAllocation, String, gtk4::ListBoxRow)> = Vec::new();
+    for alloc in sorted_app_list(allocations) {
+        let label = app_list_label(&alloc);
+        let lbl = gtk4::Label::builder()
+            .label(&label)
+            .halign(gtk4::Align::Start)
+            .margin_top(6)
+            .margin_bottom(6)
+            .margin_start(8)
+            .margin_end(8)
+            .build();
+        let row = gtk4::ListBoxRow::new();
+        row.set_child(Some(&lbl));
+        list_box.append(&row);
+        rows.push((alloc, label, row));
+    }
+    let rows = Rc::new(rows);
+
+    // Empty-state label (US-004).
+    let empty_label = gtk4::Label::builder()
+        .label("No matching applications")
+        .halign(gtk4::Align::Center)
+        .vexpand(true)
+        .build();
+    empty_label.set_visible(rows.is_empty());
+    panel_box.append(&empty_label);
+    if rows.is_empty() {
+        scrolled.set_visible(false);
+    }
+
+    // Apply checkbox visibility + filter to every row.
+    let refresh: Rc<dyn Fn()> = {
+        let rows = rows.clone();
+        let filter = filter_entry.clone();
+        let show_sys = show_system.clone();
+        let show_bg = show_background.clone();
+        let empty = empty_label.clone();
+        let scrolled = scrolled.clone();
+        let list = list_box.clone();
+        Rc::new(move || {
+            let text = filter.text().to_string();
+            let sys = show_sys.is_active();
+            let bg = show_bg.is_active();
+            let mut any = false;
+            for (alloc, label, row) in rows.iter() {
+                let visible = app_visible_with_checkboxes(alloc, sys, bg)
+                    && app_matches_filter(alloc, label, &text);
+                row.set_visible(visible);
+                any |= visible;
+            }
+            // If the selected row became hidden, clear the selection.
+            if let Some(sel) = list.selected_row() {
+                if !sel.is_visible() {
+                    list.unselect_all();
+                }
+            }
+            empty.set_visible(!any);
+            scrolled.set_visible(any);
+        })
+    };
+    filter_entry.connect_search_changed({
+        let r = refresh.clone();
+        move |_| r()
+    });
+    show_system.connect_toggled({
+        let r = refresh.clone();
+        move |_| r()
+    });
+    show_background.connect_toggled({
+        let r = refresh.clone();
+        move |_| r()
+    });
+    refresh();
+
+    let panel = AppListPanel {
+        filter_entry,
+        list_box,
+        rows,
+    };
+    (panel_box, panel)
+}
+
+/// Merge target selection dialog (US-005): presents the other application
+/// definitions in the shared app list; selecting exactly one entry enables
+/// the merge button, which merges the source app into it.
 fn show_merge_targets_dialog(state: &Rc<RefCell<AppState>>, source_identity: &str) {
     let os = state.borrow().os.clone();
     let targets = state
@@ -1985,8 +2126,8 @@ fn show_merge_targets_dialog(state: &Rc<RefCell<AppState>>, source_identity: &st
         .title(format!("Merge {} into…", source_identity))
         .modal(true)
         .destroy_with_parent(true)
-        .default_width(420)
-        .default_height(360)
+        .default_width(520)
+        .default_height(480)
         .build();
     set_transient_parent(&dialog, state);
     let content = dialog.content_area();
@@ -2003,50 +2144,66 @@ fn show_merge_targets_dialog(state: &Rc<RefCell<AppState>>, source_identity: &st
         .build();
     content.append(&hint);
 
-    let list_box = gtk4::ListBox::builder()
-        .selection_mode(gtk4::SelectionMode::None)
+    let (panel_box, panel) = build_app_list_panel(&targets);
+    content.append(&panel_box);
+
+    let btn_box = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Horizontal)
+        .spacing(8)
+        .halign(gtk4::Align::End)
         .build();
-    if targets.is_empty() {
-        let empty = gtk4::Label::builder()
-            .label("No other applications to merge into.")
-            .halign(gtk4::Align::Start)
-            .build();
-        content.append(&empty);
-    }
-    for target in targets {
-        let label = target
-            .display_name
-            .clone()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| target.launch_identity.clone());
-        let btn = gtk4::Button::with_label(&label);
-        btn.set_halign(gtk4::Align::Fill);
-        let st = state.clone();
-        let source = source_identity.to_string();
-        let target_id = target.launch_identity.clone();
-        let os_c = os.clone();
-        let dlg = dialog.clone();
-        btn.connect_clicked(move |_| {
-            {
-                let mut state = st.borrow_mut();
-                let _ = state.db.merge_applications(&os_c, &source, &target_id);
-                rebuild_charts(&mut *state);
-            }
-            close_dialog(&dlg);
-        });
-        list_box.append(&btn);
-    }
-    content.append(&list_box);
+    content.append(&btn_box);
 
     let cancel_btn = gtk4::Button::with_label("Cancel");
-    cancel_btn.set_halign(gtk4::Align::End);
     let dlg_c = dialog.clone();
     cancel_btn.connect_clicked(move |_| {
         close_dialog(&dlg_c);
     });
-    content.append(&cancel_btn);
+    btn_box.append(&cancel_btn);
+
+    // Merge button: only available when exactly one entry is selected.
+    let merge_btn = gtk4::Button::with_label("Merge into selected app");
+    merge_btn.add_css_class("suggested-action");
+    merge_btn.set_sensitive(false);
+    {
+        let list = panel.list_box.clone();
+        let btn = merge_btn.clone();
+        list.connect_row_selected(move |_, row| {
+            btn.set_sensitive(row.is_some());
+        });
+    }
+    let st = state.clone();
+    let source = source_identity.to_string();
+    let os_c = os.clone();
+    let dlg = dialog.clone();
+    let merge_list = panel.list_box.clone();
+    let merge_rows = panel.rows.clone();
+    merge_btn.connect_clicked(move |_| {
+        let row = merge_list.selected_row();
+        let target_id = row.and_then(|r| {
+            merge_rows
+                .get(r.index() as usize)
+                .map(|(a, _, _)| a.launch_identity.clone())
+        });
+        let Some(target_id) = target_id else {
+            return;
+        };
+        {
+            let mut state = st.borrow_mut();
+            let _ = state.db.merge_applications(&os_c, &source, &target_id);
+            rebuild_charts(&mut *state);
+        }
+        close_dialog(&dlg);
+    });
+    btn_box.append(&merge_btn);
 
     dialog.present();
+    panel.filter_entry.grab_focus();
+}
+
+/// Close a Dialog (gtk4::Dialog has close()).
+fn close_dialog(dialog: &gtk4::Dialog) {
+    dialog.close();
 }
 
 /// Show a settings dialog for adjusting auto-launch thresholds.
@@ -2863,5 +3020,91 @@ mod tests {
             last,
             DEFAULT_MEM_SWAP_THRESHOLD_KB_PER_SEC
         ));
+    }
+
+    // --- EPIC 003: app-list helpers (filter / visibility / order / label) ---
+
+    fn alloc_for_list(
+        identity: &str,
+        cat: ProcessCategory,
+        display: Option<&str>,
+        bins: &[&str],
+    ) -> AppAllocation {
+        AppAllocation {
+            id: None,
+            launch_identity: identity.to_string(),
+            category: cat,
+            os: "linux".to_string(),
+            normal_ram_mb: None,
+            override_source: crate::core::model::OverrideSource::User,
+            display_name: display.map(|s| s.to_string()),
+            archived: false,
+            merged_into: None,
+            binaries: bins.iter().map(|b| b.to_string()).collect(),
+        }
+    }
+
+    #[test]
+    fn app_list_label_uses_display_name_else_binary_name() {
+        let a = alloc_for_list(
+            "/usr/bin/cinnamon",
+            ProcessCategory::User,
+            Some("Cinnamon Desktop"),
+            &[],
+        );
+        assert_eq!(app_list_label(&a), "Cinnamon Desktop");
+        let b = alloc_for_list("/usr/bin/cinnamon", ProcessCategory::User, None, &[]);
+        assert_eq!(app_list_label(&b), "cinnamon");
+        let c = alloc_for_list("/usr/bin/cinnamon", ProcessCategory::User, Some("   "), &[]);
+        assert_eq!(app_list_label(&c), "cinnamon");
+    }
+
+    #[test]
+    fn checkboxes_hide_system_and_background_by_default() {
+        let sys = alloc_for_list("sys", ProcessCategory::System, Some("Sys"), &[]);
+        let bg = alloc_for_list("bg", ProcessCategory::Background, Some("Bg"), &[]);
+        let user = alloc_for_list("user", ProcessCategory::User, Some("User"), &[]);
+        assert!(!app_visible_with_checkboxes(&sys, false, false));
+        assert!(!app_visible_with_checkboxes(&bg, false, false));
+        assert!(app_visible_with_checkboxes(&user, false, false));
+        assert!(app_visible_with_checkboxes(&sys, true, false));
+        assert!(!app_visible_with_checkboxes(&bg, true, false));
+        assert!(app_visible_with_checkboxes(&bg, false, true));
+        assert!(app_visible_with_checkboxes(&sys, true, true));
+    }
+
+    #[test]
+    fn filter_matches_display_name_binary_name_and_binary_path_case_insensitive() {
+        let a = alloc_for_list(
+            "/opt/google/chrome/chrome",
+            ProcessCategory::User,
+            Some("Google Chrome"),
+            &[
+                "/opt/google/chrome/chrome",
+                "/usr/lib/chromium/chrome-sandbox",
+            ],
+        );
+        assert!(app_matches_filter(&a, "Google Chrome", "chrome"));
+        assert!(app_matches_filter(&a, "Google Chrome", "GOOGLE"));
+        assert!(app_matches_filter(&a, "Google Chrome", "chrome-sandbox"));
+        assert!(app_matches_filter(&a, "Google Chrome", "/opt/google"));
+        assert!(app_matches_filter(&a, "Google Chrome", "chromium"));
+        assert!(!app_matches_filter(&a, "Google Chrome", "firefox"));
+        // Empty filter matches everything.
+        assert!(app_matches_filter(&a, "Google Chrome", ""));
+        assert!(app_matches_filter(&a, "Google Chrome", "  "));
+    }
+
+    #[test]
+    fn app_list_sorted_alphabetically_by_display_name() {
+        let a = alloc_for_list("z", ProcessCategory::User, Some("Zed"), &[]);
+        let b = alloc_for_list("a", ProcessCategory::User, Some("alpha"), &[]);
+        let c = alloc_for_list("m", ProcessCategory::User, Some("Middle"), &[]);
+        let sorted = sorted_app_list(&[a, b, c]);
+        let labels: Vec<&str> = sorted
+            .iter()
+            .map(|x| x.display_name.as_deref().unwrap())
+            .collect();
+        assert_eq!(labels, vec!["alpha", "Middle", "Zed"]);
     }
 }
