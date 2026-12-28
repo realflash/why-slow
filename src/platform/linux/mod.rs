@@ -65,6 +65,7 @@ impl Platform {
             os: self.os,
             right_click_target: self.right_click_target,
             segment_identities: self.segment_identities,
+            label_boxes: Rc::new(RefCell::new(HashMap::new())),
             segment_order: Rc::new(RefCell::new(Vec::new())),
             segment_colours: Rc::new(RefCell::new(HashMap::new())),
             smoothers: self.smoothers,

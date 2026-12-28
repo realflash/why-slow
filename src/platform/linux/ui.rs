@@ -17,6 +17,9 @@ pub struct AppState {
     pub os: String,
     pub right_click_target: Rc<RefCell<Option<(String, String, String)>>>,
     pub segment_identities: Rc<RefCell<HashMap<String, Vec<Option<String>>>>>,
+    /// Stacked label bounding boxes (drill-down mode) keyed by chart title:
+    /// ((x, y, width, height), launch identity) for hit testing / clickable labels.
+    pub label_boxes: Rc<RefCell<HashMap<String, Vec<((i32, i32, i32, i32), Option<String>)>>>>,
     /// Stable display order of user applications (US-013): (identity, name).
     /// Existing applications keep their slot; new ones are appended; apps that
     /// are momentarily absent keep their slot so others don't shift.
@@ -484,22 +487,38 @@ fn make_chart_column(title: &str, description: &str, state: Rc<RefCell<AppState>
     area.set_draw_func(move |_area, cr, width, height| {
         let state = draw_state.borrow();
         let charts = state.charts.borrow();
-        let chart = charts.iter().find(|c| c.title == draw_title);
+        let chart = charts.iter().find(|c| c.title == draw_title).cloned();
         if let Some(chart) = chart {
-            let settings = &*state.settings.borrow();
+            let settings = state.settings.borrow().clone();
             let in_drilldown =
                 state.drilldown_target.borrow().as_deref() == Some(draw_title.as_str());
-            draw_pie_chart(
+            let identities = state
+                .segment_identities
+                .borrow()
+                .get(&draw_title)
+                .cloned()
+                .unwrap_or_default();
+            drop(charts);
+            drop(state);
+            let label_boxes = draw_pie_chart(
                 cr,
                 width as f64,
                 height as f64,
-                chart,
-                settings,
+                &chart,
+                &settings,
                 in_drilldown,
+                &identities,
             );
+            if !label_boxes.is_empty() {
+                let mut state_mut = draw_state.borrow_mut();
+                let mut lb = state_mut.label_boxes.borrow_mut();
+                lb.insert(draw_title.clone(), label_boxes);
+            }
         } else {
-            let settings = &*state.settings.borrow();
-            draw_placeholder(cr, width as f64, height as f64, &draw_title, settings);
+            let settings = state.settings.borrow().clone();
+            drop(charts);
+            drop(state);
+            draw_placeholder(cr, width as f64, height as f64, &draw_title, &settings);
         }
     });
 
@@ -520,7 +539,32 @@ fn make_chart_column(title: &str, description: &str, state: Rc<RefCell<AppState>
         let mut state = click_state.borrow_mut();
         let in_drilldown = state.drilldown_target.borrow().as_deref() == Some(click_title.as_str());
         if in_drilldown {
-            // Try to hit a segment and open its application properties.
+            // Try to hit a stacked label first: labels are clickable just like
+            // segments (US-003 of Epic 4).
+            let label_hit = state
+                .label_boxes
+                .borrow()
+                .get(&click_title)
+                .and_then(|boxes| {
+                    boxes.iter().find_map(|((lx, ly, lw, lh), identity)| {
+                        if x >= *lx as f64
+                            && x < (*lx + *lw) as f64
+                            && y >= *ly as f64
+                            && y < (*ly + *lh) as f64
+                        {
+                            identity.clone()
+                        } else {
+                            None
+                        }
+                    })
+                });
+            if let Some(identity) = label_hit {
+                let state_rc = click_state.clone();
+                drop(state);
+                show_application_properties(&state_rc, &identity);
+                return;
+            }
+            // Fall through to segment hit testing.
             let hit = {
                 let charts = state.charts.borrow();
                 charts
@@ -1462,7 +1506,8 @@ fn draw_pie_chart(
     chart: &PieChartData,
     settings: &crate::core::model::Settings,
     in_drilldown: bool,
-) {
+    identities: &[Option<String>],
+) -> Vec<((i32, i32, i32, i32), Option<String>)> {
     let font_px = effective_font_size_px(settings);
     let (center_x, center_y, radius) = pie_geometry_for(width, height, font_px);
 
@@ -1480,7 +1525,7 @@ fn draw_pie_chart(
     let total: f64 = chart.total;
     if total <= 0.0 {
         draw_placeholder(cr, width, height, &chart.title, settings);
-        return;
+        return Vec::new();
     }
 
     // When chart is alerted, color the problem segment red: the specific
@@ -1531,12 +1576,115 @@ fn draw_pie_chart(
     cr.set_line_width(1.5);
     cr.arc(center_x, center_y, radius, 0.0, 2.0 * std::f64::consts::PI);
     let _ = cr.stroke();
-    // Labels use the same wedge geometry so each label sits on its wedge.
-    // Use the system default UI font so labels match the rest of the UI and
-    // honour the desktop's font / accessibility settings. The size is clamped
-    // to the configured minimum so labels stay legible.
+
+    // Labels.
     let (font_family, _) = system_ui_font();
     let font_px = effective_font_size_px(settings);
+
+    if in_drilldown {
+        // Drill-down mode: stack labels on the left and right sides of the
+        // drawing area (left-justified on the left, right-justified on the
+        // right), draw leader lines to their wedges, and show full names
+        // without truncation. Returns label bounding boxes for hit testing.
+        let mut left_side: Vec<(usize, f64, String, f64, f64)> = Vec::new(); // (idx, wedge_y, label, w, h)
+        let mut right_side: Vec<(usize, f64, String, f64, f64)> = Vec::new();
+
+        for &(i, start, sweep) in &wedges {
+            let seg = &chart.segments[i];
+            if !segment_has_label(seg, sweep) {
+                continue;
+            }
+            let mid = start + sweep / 2.0;
+            let label = seg.name.clone();
+            let extents = cr.text_extents(&label).expect("text extents");
+            let w = extents.width();
+            let h = extents.height();
+            let wedge_y = center_y + radius * mid.sin();
+            if mid.cos() < 0.0 {
+                left_side.push((i, wedge_y, label, w, h));
+            } else {
+                right_side.push((i, wedge_y, label, w, h));
+            }
+        }
+
+        // Sort each side by the vertical centre of its wedge so labels stack
+        // in wedge order.
+        left_side.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
+        right_side.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
+
+        let line_spacing = font_px + 2.0;
+        let margin = 8.0;
+        let mut label_boxes: Vec<((i32, i32, i32, i32), Option<String>)> = Vec::new();
+
+        // Draw stacked labels on one side of the pie.
+        let mut draw_stacked =
+            |side: &mut Vec<(usize, f64, String, f64, f64)>,
+             align_left: bool,
+             label_boxes: &mut Vec<((i32, i32, i32, i32), Option<String>)>| {
+                let mut y = 4.0; // top margin
+                for (i, _wedge_y, label, w, h) in side.iter() {
+                    let identity = identities.get(*i).and_then(|o| o.clone());
+
+                    let x = if align_left {
+                        margin
+                    } else {
+                        width - margin - w
+                    };
+                    // Leader line from the label edge nearest the pie to the wedge
+                    // midpoint on the circumference.
+                    let mid = wedge_angles(chart)
+                        .iter()
+                        .find(|(idx, _, _)| *idx == *i)
+                        .map(|(_, start, sweep)| start + sweep / 2.0)
+                        .unwrap_or(0.0);
+                    let wedge_x = center_x + radius * mid.cos();
+                    let wedge_y = center_y + radius * mid.sin();
+                    let (line_start_x, line_start_y) = if align_left {
+                        (x + w, y + h / 2.0)
+                    } else {
+                        (x, y + h / 2.0)
+                    };
+                    cr.set_source_rgb(0.5, 0.5, 0.5);
+                    cr.set_line_width(0.5);
+                    cr.move_to(line_start_x, line_start_y);
+                    cr.line_to(wedge_x, wedge_y);
+                    let _ = cr.stroke();
+
+                    // Draw the label.
+                    cr.set_source_rgb(0.15, 0.15, 0.15);
+                    cr.select_font_face(
+                        &font_family,
+                        cairo::FontSlant::Normal,
+                        cairo::FontWeight::Normal,
+                    );
+                    cr.set_font_size(font_px);
+                    cr.move_to(x, y + h / 4.0);
+                    let _ = cr.show_text(&label);
+
+                    // Store the label box (with padding) for hit testing.
+                    let pad = 4.0;
+                    let rect = (
+                        (x - pad) as i32,
+                        (y - pad) as i32,
+                        (w + 2.0 * pad) as i32,
+                        (h + 2.0 * pad) as i32,
+                    );
+                    label_boxes.push((rect, identity));
+
+                    y += line_spacing;
+                }
+            };
+
+        let mut left_side_mut = left_side;
+        let mut right_side_mut = right_side;
+        draw_stacked(&mut left_side_mut, true, &mut label_boxes);
+        draw_stacked(&mut right_side_mut, false, &mut label_boxes);
+
+        return label_boxes;
+    }
+
+    // Three-pie view: labels sit on their wedge edges (existing behaviour).
+    // Full names in drill-down were handled above; here we truncate.
     let label_offset = label_offset_px(font_px);
     for &(i, start, sweep) in &wedges {
         let seg = &chart.segments[i];
@@ -1575,6 +1723,8 @@ fn draw_pie_chart(
         cr.move_to(lx - w / 2.0, ly + h / 4.0);
         let _ = cr.show_text(&label);
     }
+
+    Vec::new()
 }
 
 /// Short, human-readable label for a segment: the executable's file name,
