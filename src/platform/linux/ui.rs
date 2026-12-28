@@ -487,7 +487,16 @@ fn make_chart_column(title: &str, description: &str, state: Rc<RefCell<AppState>
         let chart = charts.iter().find(|c| c.title == draw_title);
         if let Some(chart) = chart {
             let settings = &*state.settings.borrow();
-            draw_pie_chart(cr, width as f64, height as f64, chart, settings);
+            let in_drilldown =
+                state.drilldown_target.borrow().as_deref() == Some(draw_title.as_str());
+            draw_pie_chart(
+                cr,
+                width as f64,
+                height as f64,
+                chart,
+                settings,
+                in_drilldown,
+            );
         } else {
             let settings = &*state.settings.borrow();
             draw_placeholder(cr, width as f64, height as f64, &draw_title, settings);
@@ -1452,6 +1461,7 @@ fn draw_pie_chart(
     height: f64,
     chart: &PieChartData,
     settings: &crate::core::model::Settings,
+    in_drilldown: bool,
 ) {
     let font_px = effective_font_size_px(settings);
     let (center_x, center_y, radius) = pie_geometry_for(width, height, font_px);
@@ -1543,7 +1553,14 @@ fn draw_pie_chart(
             cairo::FontWeight::Normal,
         );
         cr.set_font_size(font_px);
-        let label = short_name(&seg.name);
+        // In drill-down mode the chart fills a wide area with plenty of
+        // lateral space, so show the full segment name without truncation.
+        // In the three-pie view, truncate long names so labels don't overlap.
+        let label = if in_drilldown {
+            seg.name.clone()
+        } else {
+            short_name(&seg.name)
+        };
         let extents = cr.text_extents(&label).expect("text extents");
         let w = extents.width();
         let h = extents.height();
