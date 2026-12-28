@@ -1586,8 +1586,8 @@ fn draw_pie_chart(
         // drawing area (left-justified on the left, right-justified on the
         // right), draw leader lines to their wedges, and show full names
         // without truncation. Returns label bounding boxes for hit testing.
-        let mut left_side: Vec<(usize, f64, String, f64, f64)> = Vec::new(); // (idx, wedge_y, label, w, h)
-        let mut right_side: Vec<(usize, f64, String, f64, f64)> = Vec::new();
+        let mut left_side: Vec<(usize, f64, String, f64, f64, f64)> = Vec::new(); // (idx, wedge_y, label, w, h, x_bearing)
+        let mut right_side: Vec<(usize, f64, String, f64, f64, f64)> = Vec::new();
 
         for &(i, start, sweep) in &wedges {
             let seg = &chart.segments[i];
@@ -1599,11 +1599,12 @@ fn draw_pie_chart(
             let extents = cr.text_extents(&label).expect("text extents");
             let w = extents.width();
             let h = extents.height();
+            let xb = extents.x_bearing();
             let wedge_y = center_y + radius * mid.sin();
             if mid.cos() < 0.0 {
-                left_side.push((i, wedge_y, label, w, h));
+                left_side.push((i, wedge_y, label, w, h, xb));
             } else {
-                right_side.push((i, wedge_y, label, w, h));
+                right_side.push((i, wedge_y, label, w, h, xb));
             }
         }
 
@@ -1618,17 +1619,17 @@ fn draw_pie_chart(
 
         // Draw stacked labels on one side of the pie.
         let mut draw_stacked =
-            |side: &mut Vec<(usize, f64, String, f64, f64)>,
+            |side: &mut Vec<(usize, f64, String, f64, f64, f64)>,
              align_left: bool,
              label_boxes: &mut Vec<((i32, i32, i32, i32), Option<String>)>| {
                 let mut placed: Vec<(f64, f64)> = Vec::new(); // (top, bottom) of placed labels
-                for (i, wedge_y, label, w, h) in side.iter() {
+                for (i, wedge_y, label, w, h, xb) in side.iter() {
                     let identity = identities.get(*i).and_then(|o| o.clone());
 
                 let x = if align_left {
-                    margin
+                    margin - xb
                 } else {
-                    width - margin - w
+                    width - margin - w - xb
                 };
 
                     // Default: label vertically centred on its wedge's midpoint.
