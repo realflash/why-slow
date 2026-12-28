@@ -1631,7 +1631,7 @@ fn draw_pie_chart(
                     margin - xb
                 } else {
                     let tw = w.max(*xa);
-                    width - margin - xb - tw - 20.0
+                    (width - 100.0) - xb - tw
                 };
 
                     // Default: label vertically centred on its wedge's midpoint.
