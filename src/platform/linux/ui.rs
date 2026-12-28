@@ -1628,7 +1628,7 @@ fn draw_pie_chart(
                 let x = if align_left {
                     margin
                 } else {
-                    width - margin - w - 4.0  // extra padding for right side
+                    width - margin * 2.0 - w - 4.0  // double margin on right
                 };
 
                     // Default: label vertically centred on its wedge's midpoint.
