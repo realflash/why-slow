@@ -1622,7 +1622,7 @@ fn draw_pie_chart(
         right_side.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
 
         let line_spacing = font_px + 2.0;
-        let margin = 80.0;  // larger margin to keep labels inside the canvas
+        let margin = 53.0;  // moved closer by ~1/3 of the previous 80px
         let mut label_boxes: Vec<((i32, i32, i32, i32), Option<String>)> = Vec::new();
 
         // Draw stacked labels on one side of the pie.
@@ -1638,7 +1638,7 @@ fn draw_pie_chart(
                     margin - xb
                 } else {
                     let tw = w.max(*xa);
-                    (width - 100.0) - xb - tw
+                    (width - margin) - xb - tw
                 };
 
                     // Default: label vertically centred on its wedge's midpoint.
@@ -1679,7 +1679,7 @@ fn draw_pie_chart(
                     } else {
                         (x, y + h / 2.0)
                     };
-                    cr.set_source_rgb(0.5, 0.5, 0.5);
+                    cr.set_source_rgb(0.15, 0.15, 0.15);
                     cr.set_line_width(0.5);
                     cr.move_to(line_start_x, line_start_y);
                     cr.line_to(wedge_x, wedge_y_pt);
