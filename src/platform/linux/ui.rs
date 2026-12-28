@@ -1621,8 +1621,8 @@ fn draw_pie_chart(
             |side: &mut Vec<(usize, f64, String, f64, f64)>,
              align_left: bool,
              label_boxes: &mut Vec<((i32, i32, i32, i32), Option<String>)>| {
-                let mut y = 4.0; // top margin
-                for (i, _wedge_y, label, w, h) in side.iter() {
+                let mut placed: Vec<(f64, f64)> = Vec::new(); // (top, bottom) of placed labels
+                for (i, wedge_y, label, w, h) in side.iter() {
                     let identity = identities.get(*i).and_then(|o| o.clone());
 
                     let x = if align_left {
@@ -1630,6 +1630,31 @@ fn draw_pie_chart(
                     } else {
                         width - margin - w
                     };
+
+                    // Default: label vertically centred on its wedge's midpoint.
+                    let mut y = wedge_y - h / 2.0;
+
+                    // Shift up/down to avoid overlapping previously placed labels.
+                    let mut attempts = 0;
+                    while attempts < 20 {
+                        let top = y;
+                        let bottom = y + h;
+                        let overlaps = placed.iter().any(|(pt, pb)| {
+                            top < *pb + 2.0 && bottom + 2.0 > *pt
+                        });
+                        if !overlaps {
+                            break;
+                        }
+                        if attempts % 2 == 0 {
+                            y += line_spacing;
+                        } else {
+                            y -= line_spacing;
+                        }
+                        attempts += 1;
+                    }
+                    // Clamp to drawing area.
+                    y = y.max(4.0).min((height - h - 4.0).max(4.0));
+
                     // Leader line from the label edge nearest the pie to the wedge
                     // midpoint on the circumference.
                     let mid = wedge_angles(chart)
@@ -1638,7 +1663,7 @@ fn draw_pie_chart(
                         .map(|(_, start, sweep)| start + sweep / 2.0)
                         .unwrap_or(0.0);
                     let wedge_x = center_x + radius * mid.cos();
-                    let wedge_y = center_y + radius * mid.sin();
+                    let wedge_y_pt = center_y + radius * mid.sin();
                     let (line_start_x, line_start_y) = if align_left {
                         (x + w, y + h / 2.0)
                     } else {
@@ -1647,7 +1672,7 @@ fn draw_pie_chart(
                     cr.set_source_rgb(0.5, 0.5, 0.5);
                     cr.set_line_width(0.5);
                     cr.move_to(line_start_x, line_start_y);
-                    cr.line_to(wedge_x, wedge_y);
+                    cr.line_to(wedge_x, wedge_y_pt);
                     let _ = cr.stroke();
 
                     // Draw the label.
@@ -1671,7 +1696,7 @@ fn draw_pie_chart(
                     );
                     label_boxes.push((rect, identity));
 
-                    y += line_spacing;
+                    placed.push((y, y + h));
                 }
             };
 
