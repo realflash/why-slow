@@ -1586,8 +1586,8 @@ fn draw_pie_chart(
         // drawing area (left-justified on the left, right-justified on the
         // right), draw leader lines to their wedges, and show full names
         // without truncation. Returns label bounding boxes for hit testing.
-        let mut left_side: Vec<(usize, f64, String, f64, f64, f64, f64, f64)> = Vec::new(); // (idx, wedge_y, label, w, h, x_bearing, x_advance)
-        let mut right_side: Vec<(usize, f64, String, f64, f64, f64, f64, f64)> = Vec::new();
+        let mut left_side: Vec<(usize, f64, String, f64, f64, f64, f64)> = Vec::new(); // (idx, wedge_y, label, w, h, x_bearing, x_advance)
+        let mut right_side: Vec<(usize, f64, String, f64, f64, f64, f64)> = Vec::new();
 
         for &(i, start, sweep) in &wedges {
             let seg = &chart.segments[i];
@@ -1607,13 +1607,12 @@ fn draw_pie_chart(
             let w = extents.width();
             let h = extents.height();
             let xb = extents.x_bearing();
-            let xa = extents.x_advance();
             let yb = extents.y_bearing();
             let wedge_y = center_y + radius * mid.sin();
             if mid.cos() < 0.0 {
-                left_side.push((i, wedge_y, label, w, h, xb, xa, yb));
+                left_side.push((i, wedge_y, label, w, h, xb, yb));
             } else {
-                right_side.push((i, wedge_y, label, w, h, xb, xa, yb));
+                right_side.push((i, wedge_y, label, w, h, xb, yb));
             }
         }
 
@@ -1623,23 +1622,27 @@ fn draw_pie_chart(
         right_side.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
 
         let line_spacing = font_px + 2.0;
-        let margin = 24.0;  // moved closer to the pie (was 80px)
+        let margin = 8.0;  // very close to the pie (was 80px)
         let mut label_boxes: Vec<((i32, i32, i32, i32), Option<String>)> = Vec::new();
 
         // Draw stacked labels on one side of the pie.
         let mut draw_stacked =
-            |side: &mut Vec<(usize, f64, String, f64, f64, f64, f64, f64)>,
+            |side: &mut Vec<(usize, f64, String, f64, f64, f64, f64)>,
              align_left: bool,
              label_boxes: &mut Vec<((i32, i32, i32, i32), Option<String>)>| {
                 let mut placed: Vec<(f64, f64)> = Vec::new(); // (top, bottom) of placed labels
-                for (i, wedge_y, label, w, h, xb, xa, yb) in side.iter() {
+                for (i, wedge_y, label, w, h, xb, yb) in side.iter() {
                     let identity = identities.get(*i).and_then(|o| o.clone());
 
+                let label_gap = 8.0;
+                let pie_right_edge = center_x + radius;
+                let pie_left_edge = center_x - radius;
                 let x = if align_left {
-                    margin - xb
+                    // Label sits just left of the pie circle.
+                    pie_left_edge - label_gap - xb - w
                 } else {
-                    let tw = w.max(*xa);
-                    (width - margin) - xb - tw
+                    // Label sits just right of the pie circle.
+                    pie_right_edge + label_gap - xb
                 };
 
                     // Default: label vertically centred on its wedge's midpoint.
