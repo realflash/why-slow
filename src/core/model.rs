@@ -223,6 +223,9 @@ pub struct Settings {
     pub mem_swap_threshold_kb_per_sec: f64,
     pub window_width: i32,
     pub window_height: i32,
+    /// Minimum font size for segment labels, in points. The system font size
+    /// is clamped to this value so labels stay legible.
+    pub minimum_font_size_points: f64,
 }
 
 impl Default for Settings {
@@ -232,6 +235,7 @@ impl Default for Settings {
             mem_swap_threshold_kb_per_sec: DEFAULT_MEM_SWAP_THRESHOLD_KB_PER_SEC,
             window_width: 900,
             window_height: 600,
+            minimum_font_size_points: 12.0,
         }
     }
 }
@@ -256,6 +260,7 @@ pub fn clamp_settings(settings: &Settings) -> Settings {
             .clamp(0.0, 1_000_000.0),
         window_width: settings.window_width.clamp(100, 4096),
         window_height: settings.window_height.clamp(100, 4096),
+        minimum_font_size_points: settings.minimum_font_size_points.clamp(6.0, 72.0),
     }
 }
 
@@ -426,6 +431,7 @@ mod tests {
         assert_eq!(s.mem_swap_threshold_kb_per_sec, 50.0);
         assert_eq!(s.window_width, 900);
         assert_eq!(s.window_height, 600);
+        assert_eq!(s.minimum_font_size_points, 12.0);
     }
 
     #[test]
@@ -435,12 +441,14 @@ mod tests {
             mem_swap_threshold_kb_per_sec: -5.0,
             window_width: 10_000,
             window_height: 10_000,
+            minimum_font_size_points: 3.0,
         };
         let clamped = clamp_settings(&s);
         assert_eq!(clamped.cpu_threshold_percent, 100.0);
         assert_eq!(clamped.mem_swap_threshold_kb_per_sec, 0.0);
         assert_eq!(clamped.window_width, 4096);
         assert_eq!(clamped.window_height, 4096);
+        assert_eq!(clamped.minimum_font_size_points, 6.0);
     }
 
     #[test]

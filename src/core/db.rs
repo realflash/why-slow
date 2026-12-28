@@ -208,11 +208,13 @@ impl DefinitionsDb {
         );
         let width = parse_i32(get("window_width")?, 900);
         let height = parse_i32(get("window_height")?, 600);
+        let min_font = parse_f64(get("minimum_font_size_points")?, 12.0);
         Ok(Settings {
             cpu_threshold_percent: cpu,
             mem_swap_threshold_kb_per_sec: swap,
             window_width: width,
             window_height: height,
+            minimum_font_size_points: min_font,
         })
     }
 
@@ -235,6 +237,10 @@ impl DefinitionsDb {
         )?;
         set("window_width", &settings.window_width.to_string())?;
         set("window_height", &settings.window_height.to_string())?;
+        set(
+            "minimum_font_size_points",
+            &settings.minimum_font_size_points.to_string(),
+        )?;
         Ok(())
     }
 }
@@ -461,6 +467,7 @@ mod tests {
         assert_eq!(settings.cpu_threshold_percent, 85.0);
         assert_eq!(settings.window_width, 900);
         assert_eq!(settings.window_height, 600);
+        assert_eq!(settings.minimum_font_size_points, 12.0);
         let _ = std::fs::remove_file(&path);
     }
 
@@ -474,6 +481,7 @@ mod tests {
             mem_swap_threshold_kb_per_sec: 25.0,
             window_width: 1024,
             window_height: 768,
+            minimum_font_size_points: 11.0,
         };
         db.save_settings(&settings).expect("save settings");
         let loaded = db.load_settings().expect("load settings");
@@ -481,6 +489,7 @@ mod tests {
         assert_eq!(loaded.mem_swap_threshold_kb_per_sec, 25.0);
         assert_eq!(loaded.window_width, 1024);
         assert_eq!(loaded.window_height, 768);
+        assert_eq!(loaded.minimum_font_size_points, 11.0);
         let _ = std::fs::remove_file(&path);
     }
 
@@ -494,6 +503,7 @@ mod tests {
             mem_swap_threshold_kb_per_sec: 10.0,
             window_width: 100,
             window_height: 100,
+            minimum_font_size_points: 12.0,
         };
         db.save_settings(&s1).expect("save 1");
         let s2 = Settings {
@@ -501,6 +511,7 @@ mod tests {
             mem_swap_threshold_kb_per_sec: 200.0,
             window_width: 200,
             window_height: 200,
+            minimum_font_size_points: 24.0,
         };
         db.save_settings(&s2).expect("save 2");
         let loaded = db.load_settings().expect("load");
@@ -508,6 +519,7 @@ mod tests {
         assert_eq!(loaded.mem_swap_threshold_kb_per_sec, 200.0);
         assert_eq!(loaded.window_width, 200);
         assert_eq!(loaded.window_height, 200);
+        assert_eq!(loaded.minimum_font_size_points, 24.0);
         let _ = std::fs::remove_file(&path);
     }
 

@@ -486,9 +486,11 @@ fn make_chart_column(title: &str, description: &str, state: Rc<RefCell<AppState>
         let charts = state.charts.borrow();
         let chart = charts.iter().find(|c| c.title == draw_title);
         if let Some(chart) = chart {
-            draw_pie_chart(cr, width as f64, height as f64, chart);
+            let settings = &*state.settings.borrow();
+            draw_pie_chart(cr, width as f64, height as f64, chart, settings);
         } else {
-            draw_placeholder(cr, width as f64, height as f64, &draw_title);
+            let settings = &*state.settings.borrow();
+            draw_placeholder(cr, width as f64, height as f64, &draw_title, settings);
         }
     });
 
@@ -993,6 +995,17 @@ pub fn system_font_size_px() -> f64 {
     system_ui_font().1
 }
 
+/// Effective font size for segment labels, in pixels. The system font size
+/// (from GTK settings) is converted to points and clamped to the configured
+/// minimum font size (default 12 pt) so labels stay legible, then converted
+/// back to pixels for Cairo.
+pub fn effective_font_size_px(settings: &crate::core::model::Settings) -> f64 {
+    let raw_px = system_font_size_px();
+    let raw_points = raw_px * 72.0 / 96.0;
+    let clamped_points = raw_points.max(settings.minimum_font_size_points);
+    clamped_points * 96.0 / 72.0
+}
+
 /// Distance (px) from the pie edge to the centre of a segment label.
 pub fn label_offset_px(font_px: f64) -> f64 {
     font_px + 4.0
@@ -1433,8 +1446,15 @@ pub fn segment_has_label(seg: &crate::core::model::Segment, sweep: f64) -> bool 
     seg.category == ProcessCategory::Background || sweep >= MIN_LABEL_SWEEP
 }
 
-fn draw_pie_chart(cr: &cairo::Context, width: f64, height: f64, chart: &PieChartData) {
-    let (center_x, center_y, radius) = pie_geometry(width, height);
+fn draw_pie_chart(
+    cr: &cairo::Context,
+    width: f64,
+    height: f64,
+    chart: &PieChartData,
+    settings: &crate::core::model::Settings,
+) {
+    let font_px = effective_font_size_px(settings);
+    let (center_x, center_y, radius) = pie_geometry_for(width, height, font_px);
 
     let colors: &[(f64, f64, f64)] = &[
         SYSTEM_COLOUR,
@@ -1449,7 +1469,7 @@ fn draw_pie_chart(cr: &cairo::Context, width: f64, height: f64, chart: &PieChart
 
     let total: f64 = chart.total;
     if total <= 0.0 {
-        draw_placeholder(cr, width, height, &chart.title);
+        draw_placeholder(cr, width, height, &chart.title, settings);
         return;
     }
 
@@ -1503,8 +1523,10 @@ fn draw_pie_chart(cr: &cairo::Context, width: f64, height: f64, chart: &PieChart
     let _ = cr.stroke();
     // Labels use the same wedge geometry so each label sits on its wedge.
     // Use the system default UI font so labels match the rest of the UI and
-    // honour the desktop's font / accessibility settings.
-    let (font_family, font_px) = system_ui_font();
+    // honour the desktop's font / accessibility settings. The size is clamped
+    // to the configured minimum so labels stay legible.
+    let (font_family, _) = system_ui_font();
+    let font_px = effective_font_size_px(settings);
     let label_offset = label_offset_px(font_px);
     for &(i, start, sweep) in &wedges {
         let seg = &chart.segments[i];
@@ -1554,13 +1576,20 @@ fn short_name(name: &str) -> String {
     }
 }
 
-fn draw_placeholder(cr: &cairo::Context, width: f64, height: f64, title: &str) {
-    let (cx, cy, radius) = pie_geometry(width, height);
+fn draw_placeholder(
+    cr: &cairo::Context,
+    width: f64,
+    height: f64,
+    title: &str,
+    settings: &crate::core::model::Settings,
+) {
+    let font_px = effective_font_size_px(settings);
+    let (cx, cy, radius) = pie_geometry_for(width, height, font_px);
     cr.set_source_rgb(0.82, 0.82, 0.82);
     let _ = cr.arc(cx, cy, radius, 0.0, 2.0 * std::f64::consts::PI);
     let _ = cr.fill();
     cr.set_source_rgb(0.45, 0.45, 0.45);
-    let (font_family, font_px) = system_ui_font();
+    let (font_family, _) = system_ui_font();
     cr.select_font_face(
         &font_family,
         cairo::FontSlant::Normal,
@@ -2289,6 +2318,7 @@ fn show_settings_dialog(state: &Rc<RefCell<AppState>>) {
             mem_swap_threshold_kb_per_sec: swap,
             window_width: current.window_width,
             window_height: current.window_height,
+            minimum_font_size_points: current.minimum_font_size_points,
         });
 
         let mut state = save_state.borrow_mut();
@@ -2843,6 +2873,31 @@ mod tests {
         let (family, px) = system_ui_font();
         assert!(!family.is_empty());
         assert!(px >= 6.0 && px <= 200.0, "unexpected font size {px}");
+    }
+
+    #[test]
+    fn effective_font_size_px_clamps_to_minimum() {
+        // Without GTK initialized, system font falls back to 10 pt = 13.33 px.
+        let default_settings = crate::core::model::Settings::default();
+        let effective = effective_font_size_px(&default_settings);
+        // 10 pt < 12 pt minimum → clamped to 12 pt = 16 px.
+        assert!((effective - 16.0).abs() < 0.01);
+
+        // Minimum below the system size → system size used.
+        let low_min = crate::core::model::Settings {
+            minimum_font_size_points: 8.0,
+            ..default_settings
+        };
+        let effective_low = effective_font_size_px(&low_min);
+        assert!((effective_low - (10.0 * 96.0 / 72.0)).abs() < 0.01);
+
+        // Minimum above the system size → minimum used.
+        let high_min = crate::core::model::Settings {
+            minimum_font_size_points: 24.0,
+            ..default_settings
+        };
+        let effective_high = effective_font_size_px(&high_min);
+        assert!((effective_high - 24.0 * 96.0 / 72.0).abs() < 0.01);
     }
 
     // --- US-013: stable segment order and colours ---
