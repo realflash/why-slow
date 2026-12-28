@@ -1630,7 +1630,7 @@ fn draw_pie_chart(
                 let x = if align_left {
                     margin - xb
                 } else {
-                    width - margin - xa
+                    width - margin - xb - w
                 };
 
                     // Default: label vertically centred on its wedge's midpoint.
@@ -1691,7 +1691,7 @@ fn draw_pie_chart(
                     // Store the label box (with padding) for hit testing.
                     let pad = 4.0;
                     let rect = (
-                        (x - pad) as i32,
+                        (x + xb - pad) as i32,
                         (y - pad) as i32,
                         (w + 2.0 * pad) as i32,
                         (h + 2.0 * pad) as i32,
