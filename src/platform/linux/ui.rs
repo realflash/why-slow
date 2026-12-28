@@ -1676,11 +1676,12 @@ fn draw_pie_chart(
                     let wedge_x = center_x + radius * mid.cos();
                     let wedge_y_pt = center_y + radius * mid.sin();
                     let label_line_gap = 4.0;
-                    let tw = w.max(*xa);
                     let (line_start_x, line_start_y) = if align_left {
-                        (x + tw + label_line_gap, y + h / 4.0 + *yb / 2.0)
+                        // Line comes from the pie on the right; end at right edge + gap.
+                        (x + xb + w + label_line_gap, y + h / 4.0 + *yb / 2.0)
                     } else {
-                        (x + tw - label_line_gap, y + h / 4.0 + *yb / 2.0)
+                        // Line comes from the pie on the left; end at left edge - gap.
+                        (x + xb - label_line_gap, y + h / 4.0 + *yb / 2.0)
                     };
                     cr.set_source_rgb(0.15, 0.15, 0.15);
                     cr.set_line_width(0.5);
