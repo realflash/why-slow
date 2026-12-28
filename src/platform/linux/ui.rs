@@ -1591,7 +1591,13 @@ fn draw_pie_chart(
 
         for &(i, start, sweep) in &wedges {
             let seg = &chart.segments[i];
-            if !segment_has_label(seg, sweep) {
+            // Skip zero-size segments (no visible wedge).
+            if sweep <= 0.0 {
+                continue;
+            }
+            // In drill-down mode, every segment gets a label (even tiny ones);
+            // in the three-pie view, tiny non-background segments are skipped.
+            if !in_drilldown && !segment_has_label(seg, sweep) {
                 continue;
             }
             let mid = start + sweep / 2.0;
@@ -1631,7 +1637,11 @@ fn draw_pie_chart(
         // stack_line_x_right (text ends at line, extends leftward toward pie).
         // A leader line spans from the text's pie-side edge + gap to the wedge
         // midpoint on the pie circumference.
-        let stack_line_gap = 120.0; // space between pie edge and stack line
+        let padding = 16.0;
+        let max_gap_left = center_x - radius - padding;
+        let max_gap_right = (width - center_x) - radius - padding;
+        let max_gap = max_gap_left.min(max_gap_right);
+        let stack_line_gap = if max_gap >= 200.0 { 200.0 } else { max_gap };
         let label_line_gap = 10.0;  // space between stack line and label text
         let stack_line_x_left = center_x - radius - stack_line_gap;
         let stack_line_x_right = center_x + radius + stack_line_gap;
