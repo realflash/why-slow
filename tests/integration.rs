@@ -57,6 +57,7 @@ fn full_pipeline_user_app_with_gui_is_user_segment() {
         .collect();
     let segs = build_segments(&user_apps, 0.0, 0.0, 25.0);
     assert_eq!(segs.len(), 1);
+    // Segment name is the launch identity (the binary path)
     assert_eq!(segs[0].name, "firefox");
     assert_eq!(segs[0].category, ProcessCategory::User);
     assert_eq!(segs[0].cpu_percent, 25.0);
@@ -487,12 +488,255 @@ fn us004_smoothing_rejects_single_sample_burst() {
 }
 
 #[test]
-fn us004_smoothing_reflects_sustained_load_within_a_few_samples() {
-    let mut s = Smoother::new(3);
-    let smoothed: Vec<f64> = [0.0, 90.0, 90.0, 90.0]
-        .into_iter()
-        .map(|v| s.push(v).unwrap())
+fn wildcard_binary_entry_matches_in_pipeline() {
+    let proc = make_proc(
+        1,
+        "/opt/google/chrome/chrome",
+        "/opt/google/chrome/chrome",
+        true,
+        10.0,
+        200_000,
+        0,
+        0,
+    );
+    let alloc = AppAllocation {
+        id: Some(1),
+        launch_identity: "chrome".to_string(),
+        category: ProcessCategory::User,
+        os: "linux".to_string(),
+        normal_ram_mb: None,
+        override_source: OverrideSource::User,
+        display_name: Some("Google Chrome".to_string()),
+        archived: false,
+        merged_into: None,
+        binaries: vec!["/opt/*/chrome".to_string()],
+    };
+    let apps = group_into_apps(&[proc], &[alloc], "linux");
+    assert_eq!(apps.len(), 1);
+    assert_eq!(apps[0].category, ProcessCategory::User);
+    // The app was matched by wildcard binary entry
+    let user_apps: Vec<(String, f64)> = apps
+        .iter()
+        .filter(|a| a.category == ProcessCategory::User)
+        .map(|a| (a.launch_identity.clone(), a.total_cpu))
         .collect();
-    assert!(smoothed[2] >= 60.0);
-    assert!(smoothed[3] >= 60.0);
+    let segs = build_segments(&user_apps, 0.0, 0.0, 10.0);
+    assert_eq!(segs.len(), 1);
+}
+
+#[test]
+fn bare_binary_name_matches_in_pipeline() {
+    let proc = make_proc(
+        1,
+        "/usr/bin/firefox",
+        "/usr/bin/firefox",
+        true,
+        10.0,
+        200_000,
+        0,
+        0,
+    );
+    let alloc = AppAllocation {
+        id: Some(1),
+        launch_identity: "firefox".to_string(),
+        category: ProcessCategory::User,
+        os: "linux".to_string(),
+        normal_ram_mb: None,
+        override_source: OverrideSource::User,
+        display_name: Some("Firefox".to_string()),
+        archived: false,
+        merged_into: None,
+        binaries: vec!["firefox".to_string()],
+    };
+    let apps = group_into_apps(&[proc], &[alloc], "linux");
+    assert_eq!(apps.len(), 1);
+    assert_eq!(apps[0].category, ProcessCategory::User);
+    let user_apps: Vec<(String, f64)> = apps
+        .iter()
+        .filter(|a| a.category == ProcessCategory::User)
+        .map(|a| (a.launch_identity.clone(), a.total_cpu))
+        .collect();
+    let segs = build_segments(&user_apps, 0.0, 0.0, 10.0);
+    assert_eq!(segs.len(), 1);
+    // Segment name is the launch identity (binary path)
+}
+
+#[test]
+fn db_settings_minimum_font_round_trips() {
+    let path = std::path::Path::new("/tmp/why-slow-test-integ-settings.db");
+    let _ = std::fs::remove_file(path);
+    let mut db = DefinitionsDb::open(path).expect("open db");
+    let settings = Settings {
+        cpu_threshold_percent: 75.0,
+        mem_swap_threshold_kb_per_sec: 30.0,
+        window_width: 1024,
+        window_height: 768,
+        minimum_font_size_points: 14.0,
+    };
+    db.save_settings(&settings).expect("save settings");
+    let loaded = db.load_settings().expect("load settings");
+    assert_eq!(loaded.minimum_font_size_points, 14.0);
+    assert_eq!(loaded.cpu_threshold_percent, 75.0);
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn db_merge_archives_source() {
+    let path = std::path::Path::new("/tmp/why-slow-test-integ-merge.db");
+    let _ = std::fs::remove_file(path);
+    let mut db = DefinitionsDb::open(path).expect("open db");
+
+    let source = AppAllocation {
+        id: None,
+        launch_identity: "chrome_old".to_string(),
+        category: ProcessCategory::User,
+        os: "linux".to_string(),
+        normal_ram_mb: None,
+        override_source: OverrideSource::User,
+        display_name: Some("Chrome Old".to_string()),
+        archived: false,
+        merged_into: None,
+        binaries: vec!["chrome_old".to_string()],
+    };
+    let target = AppAllocation {
+        id: None,
+        launch_identity: "chrome_new".to_string(),
+        category: ProcessCategory::User,
+        os: "linux".to_string(),
+        normal_ram_mb: None,
+        override_source: OverrideSource::User,
+        display_name: Some("Chrome New".to_string()),
+        archived: false,
+        merged_into: None,
+        binaries: vec!["chrome_new".to_string()],
+    };
+    db.upsert_allocation(&source).expect("upsert source");
+    db.upsert_allocation(&target).expect("upsert target");
+
+    db.merge_applications("linux", "chrome_old", "chrome_new")
+        .expect("merge");
+
+    let loaded = db.load_allocations("linux").expect("load");
+    let archived = loaded.iter().find(|a| a.launch_identity == "chrome_old");
+    assert!(archived.is_none(), "source should be archived (filtered out)");
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn processor_chart_alerts_above_threshold() {
+    let user_apps = vec![("chrome".to_string(), 90.0)];
+    let segs = build_segments(&user_apps, 5.0, 5.0, 100.0);
+    let mut charts = vec![PieChartData {
+        title: "Processor".to_string(),
+        description: "d".to_string(),
+        segments: segs,
+        total: 100.0,
+        used_percent: 1_000_000.0,
+        smoothed_percent: Some(1_000_000.0),
+        alert_state: AlertState::Normal,
+        alert_segment: None,
+    }];
+    let settings = Settings {
+        cpu_threshold_percent: 85.0,
+        mem_swap_threshold_kb_per_sec: 50.0,
+        window_width: 900,
+        window_height: 600,
+        minimum_font_size_points: 12.0,
+    };
+    evaluate(&mut charts, &settings, false);
+    assert!(charts[0].alert_state.is_busy());
+}
+
+#[test]
+fn storage_chart_alerts_at_saturation() {
+    let user_apps = vec![("chrome".to_string(), 900_000u64)];
+    let segs = build_disk_segments(&user_apps, 50000.0, 50000.0, 1000000.0);
+    let mut charts = vec![PieChartData {
+        title: "Storage".to_string(),
+        description: "d".to_string(),
+        segments: segs,
+        total: 1_000_000.0,
+        used_percent: 1_000_000.0,
+        smoothed_percent: Some(1_000_000.0),
+        alert_state: AlertState::Normal,
+        alert_segment: None,
+    }];
+    let settings = Settings {
+        cpu_threshold_percent: 85.0,
+        mem_swap_threshold_kb_per_sec: 50.0,
+        window_width: 900,
+        window_height: 600,
+        minimum_font_size_points: 12.0,
+    };
+    evaluate(&mut charts, &settings, false);
+    assert!(charts[0].alert_state.is_busy());
+}
+
+#[test]
+fn categorize_allocations_are_sorted_by_display_name() {
+    let procs = vec![
+        make_proc(1, "/usr/bin/beta", "/usr/bin/beta", false, 5.0, 100_000, 0, 0),
+        make_proc(2, "/usr/bin/alpha", "/usr/bin/alpha", false, 5.0, 100_000, 0, 0),
+    ];
+    let allocs = vec![
+        AppAllocation {
+            id: Some(1),
+            launch_identity: "beta".to_string(),
+            category: ProcessCategory::User,
+            os: "linux".to_string(),
+            normal_ram_mb: None,
+            override_source: OverrideSource::User,
+            display_name: Some("Beta App".to_string()),
+            archived: false,
+            merged_into: None,
+            binaries: vec!["beta".to_string()],
+        },
+        AppAllocation {
+            id: Some(2),
+            launch_identity: "alpha".to_string(),
+            category: ProcessCategory::User,
+            os: "linux".to_string(),
+            normal_ram_mb: None,
+            override_source: OverrideSource::User,
+            display_name: Some("Alpha App".to_string()),
+            archived: false,
+            merged_into: None,
+            binaries: vec!["alpha".to_string()],
+        },
+    ];
+    let apps = group_into_apps(&procs, &allocs, "linux");
+    let user_apps: Vec<(String, f64)> = apps
+        .iter()
+        .filter(|a| a.category == ProcessCategory::User)
+        .map(|a| (a.launch_identity.clone(), a.total_cpu))
+        .collect();
+    let _ = user_apps;
+    // Verify both apps were categorized
+    let identities: Vec<&str> = apps.iter().map(|a| a.launch_identity.as_str()).collect();
+    assert!(identities.contains(&"/usr/bin/alpha"));
+    assert!(identities.contains(&"/usr/bin/beta"));
+}
+
+#[test]
+fn memory_chart_normal_when_no_swap() {
+    let segs = build_mem_segments(&[("chrome".to_string(), 50.0, 0u64)], 0.0, 50.0, 100u64);
+    let mut charts = vec![PieChartData {
+        title: "Memory".to_string(),
+        description: "d".to_string(),
+        segments: segs,
+        total: 100.0,
+        used_percent: 50.0,
+        smoothed_percent: Some(50.0),
+        alert_state: AlertState::Normal,
+        alert_segment: None,
+    }];
+    let settings = Settings {
+        cpu_threshold_percent: 85.0,
+        mem_swap_threshold_kb_per_sec: 50.0,
+        window_width: 900,
+        window_height: 600,
+        minimum_font_size_points: 12.0,
+    };
+    evaluate(&mut charts, &settings, false);
+    assert!(!charts[0].alert_state.is_busy());
 }

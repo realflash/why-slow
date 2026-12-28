@@ -33,3 +33,4 @@ fmt:
 ui-test: build
 	python3 tests/ui/test_epic2_ui.py
 	python3 tests/ui/test_epic3_ui.py
+	python3 tests/ui/test_epic4_ui.py
