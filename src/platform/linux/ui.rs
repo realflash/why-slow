@@ -1626,10 +1626,11 @@ fn draw_pie_chart(
         let mut label_boxes: Vec<((i32, i32, i32, i32), Option<String>)> = Vec::new();
 
         // Vertical stack lines sit between the pie edge and canvas edges.
-        // Left labels left-align to stack_line_x_left (text extends left,
-        // away from pie); right labels right-align to stack_line_x_right
-        // (text extends right, away from pie). A visible leader line spans
-        // from each stack line to its wedge midpoint on the pie circumference.
+        // Left labels left-align to stack_line_x_left (text starts at line,
+        // extends rightward toward pie). Right labels right-align to
+        // stack_line_x_right (text ends at line, extends leftward toward pie).
+        // A leader line spans from the text's pie-side edge + gap to the wedge
+        // midpoint on the pie circumference.
         let stack_line_gap = 120.0; // space between pie edge and stack line
         let label_line_gap = 10.0;  // space between stack line and label text
         let stack_line_x_left = center_x - radius - stack_line_gap;
@@ -1645,11 +1646,11 @@ fn draw_pie_chart(
                     let identity = identities.get(*i).and_then(|o| o.clone());
 
                 let x = if align_left {
-                    // Left-align label to stack line left of pie.
-                    stack_line_x_left + label_line_gap - xb
+                    // Left-align label to stack line: text starts at justification line.
+                    stack_line_x_left - xb
                 } else {
-                    // Right-align label to stack line right of pie.
-                    stack_line_x_right - label_line_gap - xb - w
+                    // Right-align label to stack line: text ends at justification line.
+                    stack_line_x_right - xb - w
                 };
 
                     // Default: label vertically centred on its wedge's midpoint.
@@ -1686,11 +1687,11 @@ fn draw_pie_chart(
                     let wedge_x = center_x + radius * mid.cos();
                     let wedge_y_pt = center_y + radius * mid.sin();
                     let (line_start_x, line_start_y) = if align_left {
-                        // Line ends at stack line left of pie; goes rightward to wedge.
-                        (stack_line_x_left, y + h / 4.0 + *yb / 2.0)
+                        // Line starts at text right edge + gap, goes to pie.
+                        (x + xb + w + label_line_gap, y + h / 4.0 + *yb / 2.0)
                     } else {
-                        // Line ends at stack line right of pie; goes leftward to wedge.
-                        (stack_line_x_right, y + h / 4.0 + *yb / 2.0)
+                        // Line ends at text left edge - gap, comes from pie.
+                        (x + xb - label_line_gap, y + h / 4.0 + *yb / 2.0)
                     };
                     cr.set_source_rgb(0.15, 0.15, 0.15);
                     cr.set_line_width(0.5);
