@@ -1596,6 +1596,13 @@ fn draw_pie_chart(
             }
             let mid = start + sweep / 2.0;
             let label = seg.name.clone();
+            // Set font before measuring so extents use the correct size.
+            cr.select_font_face(
+                &font_family,
+                cairo::FontSlant::Normal,
+                cairo::FontWeight::Normal,
+            );
+            cr.set_font_size(font_px);
             let extents = cr.text_extents(&label).expect("text extents");
             let w = extents.width();
             let h = extents.height();
