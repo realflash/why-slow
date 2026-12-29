@@ -1842,109 +1842,29 @@ fn draw_pie_chart(
                     log::debug!(
                         "label '{label}' (idx {i}, side {side_tag} wedge_y={wedge_y:.1}, h={h:.1}, yb={yb:.1}): initial y={y:.1}"
                     );
-
-                    // Shift down to avoid overlapping previously placed label boxes.
-                    // Box bounds extend pad beyond text on each side, so overlap is
-                    // checked on box bounds (not text bounds) to keep click targets
-                    // from colliding.
-                    let mut attempts = 0;
-                    let mut placed_ok = false;
-                    loop {
-                        let text_top = y + h / 4.0 + *yb;
-                        let text_bottom = text_top + h;
-                        let box_top = text_top - pad;
-                        let box_bottom = text_bottom + pad;
-                        let overlaps: Vec<(f64, f64)> = placed
-                            .iter()
-                            .copied()
-                            .filter(|(pt, pb)| box_top < *pb + 2.0 && box_bottom + 2.0 > *pt)
-                            .collect();
-                        if overlaps.is_empty() {
-                            placed_ok = true;
-                            break;
-                        }
-                        let max_pb = overlaps.iter().map(|(_, pb)| *pb).fold(f64::MIN, f64::max);
-                        // To clear all overlapping boxes: text_top_new >= max_pb + 2.0 + pad
-                        let text_top_down = max_pb + 2.0 + pad;
-                        let box_bottom_down = text_top_down + h + pad;
-                        if text_top_down > text_top && box_bottom_down < height - margin {
-                            y = text_top_down - h / 4.0 - *yb;
-                            log::debug!(
-                                "label '{label}': shift DOWN -> y={y:.1} (box_top={:.1}, box_bottom={:.1}) clearing {} box(es), max_pb={max_pb:.1}",
-                                y + h / 4.0 + *yb - pad,
-                                y + h / 4.0 + *yb + h + pad,
-                                overlaps.len()
-                            );
-                        } else {
-                            let min_pt =
-                                overlaps.iter().map(|(pt, _)| *pt).fold(f64::MAX, f64::min);
-                            // To place above: text_top_new + h + pad <= min_pt - 2.0
-                            let text_top_up = min_pt - 2.0 - h - pad;
-                            let box_top_up = text_top_up - pad;
-                            if text_top_up < text_top && box_top_up > margin {
-                                y = text_top_up - h / 4.0 - *yb;
-                                log::debug!(
-                                    "label '{label}': shift UP -> y={y:.1} (box_top={:.1}, box_bottom={:.1}) clearing {} box(es), min_pt={min_pt:.1}",
-                                    y + h / 4.0 + *yb - pad,
-                                    y + h / 4.0 + *yb + h + pad,
-                                    overlaps.len()
-                                );
-                            } else {
-                                log::debug!(
-                                    "label '{label}': GAVE UP shifting (no space; min_pt={min_pt:.1}, margin={margin:.1}, height={height:.1}); will scan for a free slot or hide"
-                                );
-                                break;
-                            }
-                        }
-                        attempts += 1;
-                        if attempts > 100 {
-                            log::debug!(
-                                "label '{label}': GAVE UP at 100 iterations (last y={y:.1}, overlaps={} boxes); will scan for a free slot or hide",
-                                overlaps.len()
-                            );
-                            break;
-                        }
-                    }
-                    if !placed_ok {
-                        // Safety: the greedy couldn't find a spot (e.g. it oscillated
-                        // between two boxes). Scan for a free, fully on-canvas box
-                        // position by BOX TOP (not by y), so a negative y bearing
-                        // can't push the box off-canvas; if none, hide it.
-                        let bh = h + 2.0 * pad;
-                        let max_bt = (height - margin - bh).max(margin);
-                        let mut bt = margin;
-                        let mut placed_y: Option<f64> = None;
-                        while bt <= max_bt + 1e-9 {
-                            let bb = bt + bh;
-                            let free = !placed
-                                .iter()
-                                .any(|(pt, pb)| bt < *pb + 2.0 && bb + 2.0 > *pt);
-                            if free {
-                                placed_y = Some(bt - h / 4.0 - *yb + pad);
-                                break;
-                            }
-                            bt += 1.0;
-                        }
-                        match placed_y {
-                            Some(yy) => y = yy,
-                            None => {
-                                log::debug!(
-                                    "label '{label}': HIDDEN — no free on-canvas slot (capacity full)"
-                                );
-                                continue;
-                            }
-                        }
-                    }
-                    // Clamp the box (not y) into the canvas and re-verify; if the
-                    // clamp would cause an overlap, hide rather than pile on.
+                    // Place labels in wedge order, never above the previous box.
+                    // Try the wedge-centred position clamped down to stay below the
+                    // previous box; if it falls off the bottom of the canvas, compact
+                    // it directly below the previous box. Hide only when the stack is
+                    // genuinely full below the previous box. This keeps the stack
+                    // monotonic (no label can end up above an earlier one) and avoids
+                    // the DOWN/UP oscillation that previously reversed label order.
                     let bh = h + 2.0 * pad;
-                    let min_bt = margin;
                     let max_bt = (height - margin - bh).max(margin);
-                    let mut box_top = y + h / 4.0 + *yb - pad;
-                    if box_top < min_bt || box_top > max_bt {
-                        box_top = box_top.clamp(min_bt, max_bt);
-                        y = box_top - h / 4.0 - *yb + pad;
+                    let min_top =
+                        (placed.last().map(|&(_, pb)| pb).unwrap_or(margin) + 2.0).max(margin);
+                    if min_top > max_bt {
+                        log::debug!(
+                            "label '{label}': HIDDEN — stack full below previous box (min_top={min_top:.1} > max_box_top={max_bt:.1})"
+                        );
+                        continue;
                     }
+                    let mut box_top = (y + h / 4.0 + *yb - pad).max(min_top);
+                    if box_top > max_bt {
+                        // Desired position is below the canvas: compact below previous.
+                        box_top = min_top;
+                    }
+                    y = box_top - h / 4.0 - *yb + pad;
                     let final_box_top = y + h / 4.0 + *yb - pad;
                     let final_box_bottom = final_box_top + bh;
                     let overlaps_now: Vec<(f64, f64)> = placed
