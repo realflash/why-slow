@@ -1701,21 +1701,27 @@ fn draw_pie_chart(
                         if !overlaps {
                             break;
                         }
-                        let push_down = placed
+                        let max_pb = placed
                             .iter()
                             .filter(|(pt, pb)| box_top < *pb + 2.0 && box_bottom + 2.0 > *pt)
-                            .map(|(_, pb)| *pb + 2.0)
+                            .map(|(_, pb)| *pb)
                             .fold(f64::MIN, f64::max);
-                        if push_down > y && push_down + h + 2.0 * pad < height - margin {
-                            y = push_down - h / 4.0 - *yb;
+                        // To clear all overlapping boxes: text_top_new >= max_pb + 2.0 + pad
+                        let text_top_down = max_pb + 2.0 + pad;
+                        let box_bottom_down = text_top_down + h + pad;
+                        if text_top_down > text_top && box_bottom_down < height - margin {
+                            y = text_top_down - h / 4.0 - *yb;
                         } else {
-                            let push_up = placed
+                            let min_pt = placed
                                 .iter()
                                 .filter(|(pt, pb)| box_top < *pb + 2.0 && box_bottom + 2.0 > *pt)
-                                .map(|(pt, _)| *pt - h - 2.0 * pad)
+                                .map(|(pt, _)| *pt)
                                 .fold(f64::MAX, f64::min);
-                            if push_up < y && push_up > margin {
-                                y = push_up - h / 4.0 - *yb;
+                            // To place above: text_top_new + h + pad <= min_pt - 2.0
+                            let text_top_up = min_pt - 2.0 - h - pad;
+                            let box_top_up = text_top_up - pad;
+                            if text_top_up < text_top && box_top_up > margin {
+                                y = text_top_up - h / 4.0 - *yb;
                             } else {
                                 break;
                             }
