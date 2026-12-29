@@ -513,7 +513,15 @@ fn make_chart_column(title: &str, description: &str, state: Rc<RefCell<AppState>
                 let mut state_mut = draw_state.borrow_mut();
                 let mut lb = state_mut.label_boxes.borrow_mut();
                 for (b, id) in &label_boxes {
-                    log::debug!("  label_box stored: title={} identity={:?} box=({}, {}, {}, {})", draw_title, id, b.0, b.1, b.2, b.3);
+                    log::debug!(
+                        "  label_box stored: title={} identity={:?} box=({}, {}, {}, {})",
+                        draw_title,
+                        id,
+                        b.0,
+                        b.1,
+                        b.2,
+                        b.3
+                    );
                 }
                 lb.insert(draw_title.clone(), label_boxes);
             } else {
@@ -546,7 +554,15 @@ fn make_chart_column(title: &str, description: &str, state: Rc<RefCell<AppState>
         let height = click_area.height() as f64;
         let mut state = click_state.borrow_mut();
         let in_drilldown = state.drilldown_target.borrow().as_deref() == Some(click_title.as_str());
-        log::debug!("click: title={} in_drilldown={} x={} y={} size={}x{}", click_title, in_drilldown, x, y, width, height);
+        log::debug!(
+            "click: title={} in_drilldown={} x={} y={} size={}x{}",
+            click_title,
+            in_drilldown,
+            x,
+            y,
+            width,
+            height
+        );
         if in_drilldown {
             // Try to hit a stacked label first: labels are clickable just like
             // segments (US-003 of Epic 4).
@@ -561,9 +577,27 @@ fn make_chart_column(title: &str, description: &str, state: Rc<RefCell<AppState>
                             && y >= *ly as f64
                             && y < (*ly + *lh) as f64;
                         if hit {
-                            log::debug!("  label hit: identity={:?} box=({}, {}, {}, {}) click=({}, {})", identity, lx, ly, lw, lh, x, y);
+                            log::debug!(
+                                "  label hit: identity={:?} box=({}, {}, {}, {}) click=({}, {})",
+                                identity,
+                                lx,
+                                ly,
+                                lw,
+                                lh,
+                                x,
+                                y
+                            );
                         } else {
-                            log::trace!("  label miss: identity={:?} box=({}, {}, {}, {}) click=({}, {})", identity, lx, ly, lw, lh, x, y);
+                            log::trace!(
+                                "  label miss: identity={:?} box=({}, {}, {}, {}) click=({}, {})",
+                                identity,
+                                lx,
+                                ly,
+                                lw,
+                                lh,
+                                x,
+                                y
+                            );
                         }
                         if hit {
                             identity.clone()
@@ -597,7 +631,11 @@ fn make_chart_column(title: &str, description: &str, state: Rc<RefCell<AppState>
                     // Open the Application properties window for this app.
                     let state_rc = click_state.clone();
                     drop(state);
-                    log::debug!("  opening properties for segment-hit idx={} identity={:?}", idx, identity);
+                    log::debug!(
+                        "  opening properties for segment-hit idx={} identity={:?}",
+                        idx,
+                        identity
+                    );
                     show_application_properties(&state_rc, &identity);
                     return;
                 }
@@ -1436,10 +1474,15 @@ pub fn apply_segment_order(
         .filter(|id| !order.iter().any(|(i, _)| i == *id))
         .cloned()
         .collect();
+    // New apps (and, on a fresh start, all apps) are appended in the User
+    // category sorted by memory descending, tiebreaker display_name ascending,
+    // then identity. Existing slots are never moved by this sort.
     new_ids.sort_by(|a, b| {
+        let ma = apps.get(a).map(|t| t.2).unwrap_or(0);
+        let mb = apps.get(b).map(|t| t.2).unwrap_or(0);
         let na = apps.get(a).map(|t| t.0.clone()).unwrap_or_default();
         let nb = apps.get(b).map(|t| t.0.clone()).unwrap_or_default();
-        na.cmp(&nb).then(a.cmp(b))
+        mb.cmp(&ma).then(na.cmp(&nb)).then(a.cmp(b))
     });
     for id in new_ids {
         let name = apps[&id].0.clone();
@@ -1669,7 +1712,7 @@ fn draw_pie_chart(
              align_left: bool,
              label_boxes: &mut Vec<((i32, i32, i32, i32), Option<String>)>| {
                 let mut placed: Vec<(f64, f64)> = Vec::new(); // (box_top, box_bottom) of placed label boxes
-                let pad = 4.0;  // clickable area extends pad beyond text on each side
+                let pad = 4.0; // clickable area extends pad beyond text on each side
                 for (i, wedge_y, label, w, h, xb, yb) in side.iter() {
                     let identity = identities.get(*i).and_then(|o| o.clone());
 
@@ -2680,6 +2723,31 @@ mod tests {
     }
 
     #[test]
+    fn build_segments_puts_system_background_then_user_by_memory() {
+        // Fresh start: empty order, apps added by apply_segment_order sort by
+        // memory desc (tiebreaker name). build_segments emits System, Background,
+        // then User in that order.
+        let now = apps(&[
+            ("small", "small", 1.0, 5),
+            ("big", "big", 2.0, 100),
+            ("mid", "mid", 3.0, 50),
+        ]);
+        let mut order = Vec::new();
+        let ordered = apply_segment_order(&mut order, &now);
+        let user: Vec<(String, f64)> = ordered
+            .iter()
+            .map(|(_, n, c, _, _)| (n.clone(), *c))
+            .collect();
+        let segs = build_segments(&user, 5.0, 10.0, 20.0);
+        assert_eq!(segs.len(), 5);
+        assert_eq!(segs[0].name, "System");
+        assert_eq!(segs[1].name, "Background processes");
+        // User category in memory order: big (100), mid (50), small (5).
+        let names: Vec<&str> = segs[2..].iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, vec!["big", "mid", "small"]);
+    }
+
+    #[test]
     fn build_segments_omits_zero_categories() {
         let user: Vec<(String, f64)> = Vec::new();
         let segs = build_segments(&user, 0.0, 0.0, 0.0);
@@ -3188,15 +3256,16 @@ mod tests {
 
     #[test]
     fn segment_order_keeps_existing_slots_when_cpu_changes() {
-        // Refresh 1: chrome heaviest, then kilo.
-        let first = apps(&[("chrome", "chrome", 50.0, 10), ("kilo", "kilo", 5.0, 20)]);
+        // Refresh 1: chrome heavier on memory (20) than kilo (10), so the
+        // memory-sorted order is chrome, kilo.
+        let first = apps(&[("chrome", "chrome", 50.0, 20), ("kilo", "kilo", 5.0, 10)]);
         let mut order = Vec::new();
         let r1 = apply_segment_order(&mut order, &first);
         let ids1: Vec<&str> = r1.iter().map(|a| a.0.as_str()).collect();
         assert_eq!(ids1, vec!["chrome", "kilo"]);
 
-        // Refresh 2: CPU usage swapped — order must not change.
-        let second = apps(&[("chrome", "chrome", 1.0, 10), ("kilo", "kilo", 90.0, 20)]);
+        // Refresh 2: CPU usage swapped (memory unchanged) — order must not move.
+        let second = apps(&[("chrome", "chrome", 1.0, 20), ("kilo", "kilo", 90.0, 10)]);
         let r2 = apply_segment_order(&mut order, &second);
         let ids2: Vec<&str> = r2.iter().map(|a| a.0.as_str()).collect();
         assert_eq!(ids2, vec!["chrome", "kilo"]);
@@ -3215,6 +3284,24 @@ mod tests {
         let ids: Vec<&str> = out.iter().map(|a| a.0.as_str()).collect();
         // Existing stays first; new ones appended in deterministic name order.
         assert_eq!(ids, vec!["chrome", "alpha", "zed"]);
+    }
+
+    #[test]
+    fn segment_order_fresh_start_sorts_user_by_memory_then_name() {
+        // Empty order => all apps new => User category sorted by memory
+        // descending, tiebreaker display_name ascending. (System/Background
+        // are emitted first by build_segments/build_mem_segments.)
+        let now = apps(&[
+            ("zeta", "zeta", 1.0, 5),
+            ("alpha", "alpha", 2.0, 100),
+            ("mike", "mike", 3.0, 100),
+            ("beta", "beta", 0.5, 50),
+        ]);
+        let mut order = Vec::new();
+        let out = apply_segment_order(&mut order, &now);
+        let ids: Vec<&str> = out.iter().map(|a| a.0.as_str()).collect();
+        // mem 100: alpha before mike (name tiebreaker); then beta (50); zeta (5).
+        assert_eq!(ids, vec!["alpha", "mike", "beta", "zeta"]);
     }
 
     #[test]
