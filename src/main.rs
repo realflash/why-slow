@@ -15,6 +15,7 @@ fn data_dir() -> PathBuf {
 }
 
 fn main() {
+    init_logging();
     let app_dir = data_dir();
     let db_path = app_dir.join("definitions.db");
 
@@ -33,4 +34,40 @@ fn main() {
     };
 
     platform.run_ui();
+}
+
+use log::{Level, LevelFilter, Metadata, Record};
+use std::io::{self, Write};
+
+struct SplitLogger;
+
+impl log::Log for SplitLogger {
+    fn enabled(&self, metadata: &Metadata) -> bool {
+        metadata.level() <= log::max_level()
+    }
+
+    fn log(&self, record: &Record) {
+        if !self.enabled(record.metadata()) {
+            return;
+        }
+        let msg = format!("[{}] {}", record.level(), record.args());
+        if record.level() >= Level::Error {
+            let mut handle = io::stderr().lock();
+            let _ = writeln!(handle, "{}", msg);
+        } else {
+            let mut handle = io::stdout().lock();
+            let _ = writeln!(handle, "{}", msg);
+        }
+    }
+
+    fn flush(&self) {}
+}
+
+fn init_logging() {
+    let level = std::env::var("RUST_LOG")
+        .ok()
+        .and_then(|v| v.parse::<LevelFilter>().ok())
+        .unwrap_or(LevelFilter::Debug);
+    log::set_logger(&SplitLogger).expect("failed to set logger");
+    log::set_max_level(level);
 }

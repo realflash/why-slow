@@ -512,7 +512,15 @@ fn make_chart_column(title: &str, description: &str, state: Rc<RefCell<AppState>
             if !label_boxes.is_empty() {
                 let mut state_mut = draw_state.borrow_mut();
                 let mut lb = state_mut.label_boxes.borrow_mut();
+                for (b, id) in &label_boxes {
+                    log::debug!("  label_box stored: title={} identity={:?} box=({}, {}, {}, {})", draw_title, id, b.0, b.1, b.2, b.3);
+                }
                 lb.insert(draw_title.clone(), label_boxes);
+            } else {
+                let mut state_mut = draw_state.borrow_mut();
+                let mut lb = state_mut.label_boxes.borrow_mut();
+                lb.remove(&draw_title);
+                log::debug!("  label_box cleared: title={}", draw_title);
             }
         } else {
             let settings = state.settings.borrow().clone();
@@ -538,6 +546,7 @@ fn make_chart_column(title: &str, description: &str, state: Rc<RefCell<AppState>
         let height = click_area.height() as f64;
         let mut state = click_state.borrow_mut();
         let in_drilldown = state.drilldown_target.borrow().as_deref() == Some(click_title.as_str());
+        log::debug!("click: title={} in_drilldown={} x={} y={} size={}x{}", click_title, in_drilldown, x, y, width, height);
         if in_drilldown {
             // Try to hit a stacked label first: labels are clickable just like
             // segments (US-003 of Epic 4).
@@ -547,11 +556,16 @@ fn make_chart_column(title: &str, description: &str, state: Rc<RefCell<AppState>
                 .get(&click_title)
                 .and_then(|boxes| {
                     boxes.iter().find_map(|((lx, ly, lw, lh), identity)| {
-                        if x >= *lx as f64
+                        let hit = x >= *lx as f64
                             && x < (*lx + *lw) as f64
                             && y >= *ly as f64
-                            && y < (*ly + *lh) as f64
-                        {
+                            && y < (*ly + *lh) as f64;
+                        if hit {
+                            log::debug!("  label hit: identity={:?} box=({}, {}, {}, {}) click=({}, {})", identity, lx, ly, lw, lh, x, y);
+                        } else {
+                            log::trace!("  label miss: identity={:?} box=({}, {}, {}, {}) click=({}, {})", identity, lx, ly, lw, lh, x, y);
+                        }
+                        if hit {
                             identity.clone()
                         } else {
                             None
@@ -561,6 +575,7 @@ fn make_chart_column(title: &str, description: &str, state: Rc<RefCell<AppState>
             if let Some(identity) = label_hit {
                 let state_rc = click_state.clone();
                 drop(state);
+                log::debug!("  opening properties for label-hit identity={:?}", identity);
                 show_application_properties(&state_rc, &identity);
                 return;
             }
@@ -582,12 +597,12 @@ fn make_chart_column(title: &str, description: &str, state: Rc<RefCell<AppState>
                     // Open the Application properties window for this app.
                     let state_rc = click_state.clone();
                     drop(state);
+                    log::debug!("  opening properties for segment-hit idx={} identity={:?}", idx, identity);
                     show_application_properties(&state_rc, &identity);
                     return;
                 }
             }
-            // Clicking empty space or a System/Background segment in drilldown
-            // does nothing: stay in drilldown (the Return control closes it).
+            log::debug!("  no click target matched");
         } else {
             let new_target = toggle_drilldown(
                 state.drilldown_target.borrow().clone().as_deref(),
@@ -714,6 +729,9 @@ pub fn swap_alert_active(smoothed_kb_per_sec: f64, threshold_kb_per_sec: f64) ->
 }
 
 fn rebuild_charts(state: &mut AppState) {
+    // Clear stale label boxes so click targets don't linger after segments
+    // disappear.
+    state.label_boxes.borrow_mut().clear();
     use crate::core::categorize::categorize;
     use crate::core::evaluate::evaluate;
     let allocations = match state.db.load_allocations(&state.os) {
@@ -1627,8 +1645,7 @@ fn draw_pie_chart(
         left_side.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
         right_side.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
 
-        let line_spacing = font_px + 2.0;
-        let margin = 8.0;  // keep labels within canvas vertically
+        let margin = 8.0; // keep labels within canvas vertically
         let mut label_boxes: Vec<((i32, i32, i32, i32), Option<String>)> = Vec::new();
 
         // Vertical stack lines sit between the pie edge and canvas edges.
@@ -1642,7 +1659,7 @@ fn draw_pie_chart(
         let max_gap_right = (width - center_x) - radius - padding;
         let max_gap = max_gap_left.min(max_gap_right);
         let stack_line_gap = if max_gap >= 200.0 { 200.0 } else { max_gap };
-        let label_line_gap = 10.0;  // space between stack line and label text
+        let label_line_gap = 10.0; // space between stack line and label text
         let stack_line_x_left = center_x - radius - stack_line_gap;
         let stack_line_x_right = center_x + radius + stack_line_gap;
 
@@ -1651,38 +1668,62 @@ fn draw_pie_chart(
             |side: &mut Vec<(usize, f64, String, f64, f64, f64, f64)>,
              align_left: bool,
              label_boxes: &mut Vec<((i32, i32, i32, i32), Option<String>)>| {
-                let mut placed: Vec<(f64, f64)> = Vec::new(); // (top, bottom) of placed labels
+                let mut placed: Vec<(f64, f64)> = Vec::new(); // (box_top, box_bottom) of placed label boxes
+                let pad = 4.0;  // clickable area extends pad beyond text on each side
                 for (i, wedge_y, label, w, h, xb, yb) in side.iter() {
                     let identity = identities.get(*i).and_then(|o| o.clone());
 
-                let x = if align_left {
-                    // Left-align label to stack line: text starts at justification line.
-                    stack_line_x_left - xb
-                } else {
-                    // Right-align label to stack line: text ends at justification line.
-                    stack_line_x_right - xb - w
-                };
+                    let x = if align_left {
+                        // Left-align label to stack line: text starts at justification line.
+                        stack_line_x_left - xb
+                    } else {
+                        // Right-align label to stack line: text ends at justification line.
+                        stack_line_x_right - xb - w
+                    };
 
                     // Default: label vertically centred on its wedge's midpoint.
+                    // Baseline is at y + h/4, text occupies [y + h/4 + yb, y + h/4 + yb + h].
                     let mut y = wedge_y - h / 2.0;
 
-                    // Shift up/down to avoid overlapping previously placed labels.
+                    // Shift down to avoid overlapping previously placed label boxes.
+                    // Box bounds extend pad beyond text on each side, so overlap is
+                    // checked on box bounds (not text bounds) to keep click targets
+                    // from colliding.
                     let mut attempts = 0;
-                    while attempts < 20 {
-                        let top = y;
-                        let bottom = y + h;
-                        let overlaps = placed.iter().any(|(pt, pb)| {
-                            top < *pb + 2.0 && bottom + 2.0 > *pt
-                        });
+                    loop {
+                        let text_top = y + h / 4.0 + *yb;
+                        let text_bottom = text_top + h;
+                        let box_top = text_top - pad;
+                        let box_bottom = text_bottom + pad;
+                        let overlaps = placed
+                            .iter()
+                            .any(|(pt, pb)| box_top < *pb + 2.0 && box_bottom + 2.0 > *pt);
                         if !overlaps {
                             break;
                         }
-                        if attempts % 2 == 0 {
-                            y += line_spacing;
+                        let push_down = placed
+                            .iter()
+                            .filter(|(pt, pb)| box_top < *pb + 2.0 && box_bottom + 2.0 > *pt)
+                            .map(|(_, pb)| *pb + 2.0)
+                            .fold(f64::MIN, f64::max);
+                        if push_down > y && push_down + h + 2.0 * pad < height - margin {
+                            y = push_down - h / 4.0 - *yb;
                         } else {
-                            y -= line_spacing;
+                            let push_up = placed
+                                .iter()
+                                .filter(|(pt, pb)| box_top < *pb + 2.0 && box_bottom + 2.0 > *pt)
+                                .map(|(pt, _)| *pt - h - 2.0 * pad)
+                                .fold(f64::MAX, f64::min);
+                            if push_up < y && push_up > margin {
+                                y = push_up - h / 4.0 - *yb;
+                            } else {
+                                break;
+                            }
                         }
                         attempts += 1;
+                        if attempts > 100 {
+                            break;
+                        }
                     }
                     // Clamp to drawing area, keeping margin on all sides.
                     y = y.max(margin).min((height - h - margin).max(margin));
@@ -1721,16 +1762,21 @@ fn draw_pie_chart(
                     let _ = cr.show_text(&label);
 
                     // Store the label box (with padding) for hit testing.
-                    let pad = 4.0;
+                    // Box bounds match what overlap avoidance tracked so click
+                    // targets never collide.
+                    let text_top = y + h / 4.0 + *yb;
+                    let text_bottom = text_top + h;
                     let rect = (
                         (x + xb - pad) as i32,
-                        (y - pad) as i32,
+                        (text_top - pad) as i32,
                         (w + 2.0 * pad) as i32,
-                        (h + 2.0 * pad) as i32,
+                        (text_bottom - text_top + 2.0 * pad) as i32,
                     );
                     label_boxes.push((rect, identity));
 
-                    placed.push((y, y + h));
+                    placed.push((text_top - pad, text_bottom + pad));
+
+                    placed.push((y + h / 4.0 + *yb, y + h / 4.0 + *yb + h));
                 }
             };
 

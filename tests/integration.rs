@@ -618,7 +618,10 @@ fn db_merge_archives_source() {
 
     let loaded = db.load_allocations("linux").expect("load");
     let archived = loaded.iter().find(|a| a.launch_identity == "chrome_old");
-    assert!(archived.is_none(), "source should be archived (filtered out)");
+    assert!(
+        archived.is_none(),
+        "source should be archived (filtered out)"
+    );
     let _ = std::fs::remove_file(path);
 }
 
@@ -675,8 +678,26 @@ fn storage_chart_alerts_at_saturation() {
 #[test]
 fn categorize_allocations_are_sorted_by_display_name() {
     let procs = vec![
-        make_proc(1, "/usr/bin/beta", "/usr/bin/beta", false, 5.0, 100_000, 0, 0),
-        make_proc(2, "/usr/bin/alpha", "/usr/bin/alpha", false, 5.0, 100_000, 0, 0),
+        make_proc(
+            1,
+            "/usr/bin/beta",
+            "/usr/bin/beta",
+            false,
+            5.0,
+            100_000,
+            0,
+            0,
+        ),
+        make_proc(
+            2,
+            "/usr/bin/alpha",
+            "/usr/bin/alpha",
+            false,
+            5.0,
+            100_000,
+            0,
+            0,
+        ),
     ];
     let allocs = vec![
         AppAllocation {
