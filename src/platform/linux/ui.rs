@@ -6,7 +6,7 @@ use crate::platform::linux::proc::ProcessScanner;
 use gdk4 as gdk;
 use gtk4::{prelude::*, Application, ApplicationWindow, DrawingArea, GestureClick};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 pub struct AppState {
@@ -361,6 +361,15 @@ fn build_ui(app: &Application, state: Rc<RefCell<AppState>>) {
                 update_warn(&wp_r, &charts[0]);
                 update_warn(&wm_r, &charts[1]);
                 update_warn(&ws_r, &charts[2]);
+            }
+            // DEBUG HOOK (env-gated, default off): auto-drill into a chart so
+            // the stacked-label positioning logs can be captured headlessly.
+            if std::env::var_os("WHY_SLOW_AUTO_DRILLDOWN").is_some()
+                && state.drilldown_target.borrow().is_none()
+            {
+                *state.drilldown_target.borrow_mut() = Some("Memory".to_string());
+                mem_area.queue_draw();
+                log::info!("auto-drilled into Memory (debug hook)");
             }
         }
         // Startup Looking... state (US-006): show only once a first moving
@@ -1763,7 +1772,59 @@ fn draw_pie_chart(
              label_boxes: &mut Vec<((i32, i32, i32, i32), Option<String>)>| {
                 let mut placed: Vec<(f64, f64)> = Vec::new(); // (box_top, box_bottom) of placed label boxes
                 let pad = 4.0; // clickable area extends pad beyond text on each side
+                               // If this side has more labels than fit vertically, hide the
+                               // smallest-sweep labels (keeping the largest visible) so the
+                               // remainder can be placed without overlap. Without this the
+                               // greedy placer runs out of room and piles labels on top of
+                               // each other at the bottom of the canvas.
+                let sweep_map: HashMap<usize, f64> = wedge_angles(chart)
+                    .iter()
+                    .map(|&(idx, _, sw)| (idx, sw))
+                    .collect();
+                let items: Vec<(usize, f64, f64)> = side
+                    .iter()
+                    .map(|it| (it.0, it.4, *sweep_map.get(&it.0).unwrap_or(&0.0)))
+                    .collect();
+                let box_h = |h: f64| h + 2.0 * pad;
+                let available = height - 2.0 * margin;
+                let mut hidden: HashSet<usize> = HashSet::new();
+                loop {
+                    let kept: Vec<(usize, f64, f64)> = items
+                        .iter()
+                        .copied()
+                        .filter(|it| !hidden.contains(&it.0))
+                        .collect();
+                    let need: f64 = kept.iter().map(|it| box_h(it.1)).sum::<f64>()
+                        + 2.0 * (kept.len().saturating_sub(1)) as f64;
+                    if need <= available || kept.len() <= 1 {
+                        break;
+                    }
+                    let victim = kept
+                        .iter()
+                        .min_by(|a, b| {
+                            a.2.partial_cmp(&b.2)
+                                .unwrap_or(std::cmp::Ordering::Equal)
+                                .then(a.0.cmp(&b.0))
+                        })
+                        .copied()
+                        .unwrap();
+                    hidden.insert(victim.0);
+                    let name = side
+                        .iter()
+                        .find(|it| it.0 == victim.0)
+                        .map(|it| it.2.clone())
+                        .unwrap_or_default();
+                    log::debug!(
+                        "label '{name}': HIDDEN (overflow: {} labels need {:.0}px, only {:.0}px available); hiding smallest-sweep",
+                        kept.len(),
+                        need,
+                        available
+                    );
+                }
                 for (i, wedge_y, label, w, h, xb, yb) in side.iter() {
+                    if hidden.contains(i) {
+                        continue;
+                    }
                     let identity = identities.get(*i).and_then(|o| o.clone());
 
                     let x = if align_left {
@@ -1787,7 +1848,7 @@ fn draw_pie_chart(
                     // checked on box bounds (not text bounds) to keep click targets
                     // from colliding.
                     let mut attempts = 0;
-                    let mut gave_up = false;
+                    let mut placed_ok = false;
                     loop {
                         let text_top = y + h / 4.0 + *yb;
                         let text_bottom = text_top + h;
@@ -1799,6 +1860,7 @@ fn draw_pie_chart(
                             .filter(|(pt, pb)| box_top < *pb + 2.0 && box_bottom + 2.0 > *pt)
                             .collect();
                         if overlaps.is_empty() {
+                            placed_ok = true;
                             break;
                         }
                         let max_pb = overlaps.iter().map(|(_, pb)| *pb).fold(f64::MIN, f64::max);
@@ -1829,26 +1891,62 @@ fn draw_pie_chart(
                                 );
                             } else {
                                 log::debug!(
-                                    "label '{label}': GAVE UP shifting (no space; min_pt={min_pt:.1}, margin={margin:.1}, height={height:.1})"
+                                    "label '{label}': GAVE UP shifting (no space; min_pt={min_pt:.1}, margin={margin:.1}, height={height:.1}); will scan for a free slot or hide"
                                 );
-                                gave_up = true;
                                 break;
                             }
                         }
                         attempts += 1;
                         if attempts > 100 {
                             log::debug!(
-                                "label '{label}': GAVE UP at 100 iterations (last y={y:.1}, overlaps={} boxes)",
+                                "label '{label}': GAVE UP at 100 iterations (last y={y:.1}, overlaps={} boxes); will scan for a free slot or hide",
                                 overlaps.len()
                             );
-                            gave_up = true;
                             break;
                         }
                     }
-                    // Clamp to drawing area, keeping margin on all sides.
-                    y = y.max(margin).min((height - h - margin).max(margin));
+                    if !placed_ok {
+                        // Safety: the greedy couldn't find a spot (e.g. it oscillated
+                        // between two boxes). Scan for a free, fully on-canvas box
+                        // position by BOX TOP (not by y), so a negative y bearing
+                        // can't push the box off-canvas; if none, hide it.
+                        let bh = h + 2.0 * pad;
+                        let max_bt = (height - margin - bh).max(margin);
+                        let mut bt = margin;
+                        let mut placed_y: Option<f64> = None;
+                        while bt <= max_bt + 1e-9 {
+                            let bb = bt + bh;
+                            let free = !placed
+                                .iter()
+                                .any(|(pt, pb)| bt < *pb + 2.0 && bb + 2.0 > *pt);
+                            if free {
+                                placed_y = Some(bt - h / 4.0 - *yb + pad);
+                                break;
+                            }
+                            bt += 1.0;
+                        }
+                        match placed_y {
+                            Some(yy) => y = yy,
+                            None => {
+                                log::debug!(
+                                    "label '{label}': HIDDEN — no free on-canvas slot (capacity full)"
+                                );
+                                continue;
+                            }
+                        }
+                    }
+                    // Clamp the box (not y) into the canvas and re-verify; if the
+                    // clamp would cause an overlap, hide rather than pile on.
+                    let bh = h + 2.0 * pad;
+                    let min_bt = margin;
+                    let max_bt = (height - margin - bh).max(margin);
+                    let mut box_top = y + h / 4.0 + *yb - pad;
+                    if box_top < min_bt || box_top > max_bt {
+                        box_top = box_top.clamp(min_bt, max_bt);
+                        y = box_top - h / 4.0 - *yb + pad;
+                    }
                     let final_box_top = y + h / 4.0 + *yb - pad;
-                    let final_box_bottom = y + h / 4.0 + *yb + h + pad;
+                    let final_box_bottom = final_box_top + bh;
                     let overlaps_now: Vec<(f64, f64)> = placed
                         .iter()
                         .copied()
@@ -1856,8 +1954,15 @@ fn draw_pie_chart(
                             final_box_top < *pb + 2.0 && final_box_bottom + 2.0 > *pt
                         })
                         .collect();
+                    if !overlaps_now.is_empty() {
+                        log::debug!(
+                            "label '{label}': HIDDEN — placement/clamp overlaps {} box(es) at box_top={final_box_top:.1}",
+                            overlaps_now.len()
+                        );
+                        continue;
+                    }
                     log::debug!(
-                        "label '{label}': FINAL y={y:.1} box_top={final_box_top:.1} box_bottom={final_box_bottom:.1} size=({w:.1}x{h:.1}) gave_up={gave_up} overlaps_with={overlaps_now:?} (of {} placed)",
+                        "label '{label}': FINAL y={y:.1} box_top={final_box_top:.1} box_bottom={final_box_bottom:.1} size=({w:.1}x{h:.1}) overlaps_with=[] (of {} placed)",
                         placed.len()
                     );
 

@@ -54,9 +54,11 @@ impl log::Log for SplitLogger {
         if record.level() >= Level::Error {
             let mut handle = io::stderr().lock();
             let _ = writeln!(handle, "{}", msg);
+            let _ = handle.flush();
         } else {
             let mut handle = io::stdout().lock();
             let _ = writeln!(handle, "{}", msg);
+            let _ = handle.flush();
         }
     }
 
