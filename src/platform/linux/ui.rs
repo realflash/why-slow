@@ -20,10 +20,12 @@ pub struct AppState {
     /// Stacked label bounding boxes (drill-down mode) keyed by chart title:
     /// ((x, y, width, height), launch identity) for hit testing / clickable labels.
     pub label_boxes: Rc<RefCell<HashMap<String, Vec<((i32, i32, i32, i32), Option<String>)>>>>,
-    /// Stable display order of user applications (US-013): (identity, name).
-    /// Existing applications keep their slot; new ones are appended; apps that
-    /// are momentarily absent keep their slot so others don't shift.
-    pub segment_order: Rc<RefCell<Vec<(String, String)>>>,
+    /// Stable display order of user applications per chart (US-013):
+    /// (chart title, (identity, name)). Each chart keeps its own slot order so
+    /// segments don't jump around; the order is established at startup by that
+    /// chart's metric (Processor: CPU, Memory: memory, Storage: disk) and then
+    /// preserved. Existing applications keep their slot; new ones are appended.
+    pub segment_orders: Rc<RefCell<HashMap<String, Vec<(String, String)>>>>,
     /// Stable colour per user application identity (US-013).
     pub segment_colours: Rc<RefCell<HashMap<String, (f64, f64, f64)>>>,
     pub smoothers: Rc<RefCell<HashMap<String, Smoother>>>,
@@ -840,51 +842,84 @@ fn rebuild_charts(state: &mut AppState) {
         }
     }
 
-    // US-013: keep a persistent order of user applications so segments do not
-    // jump around between refreshes. Existing apps keep their slot; new apps
-    // are appended in a deterministic order; apps that are momentarily absent
-    // keep their slot (rendered with zero usage) so they don't shift others.
-    let user_apps: Vec<(String, String, f64, u64, u64)> = {
-        let mut order = state.segment_order.borrow_mut();
-        apply_segment_order(&mut order, &user_apps)
+    // US-013: per-chart stable user-application orders so segments don't jump
+    // around between refreshes. Each chart is sorted by its own metric at
+    // startup (Processor: CPU, Memory: memory RSS, Storage: disk I/O) and then
+    // preserves slots; absent apps keep their slot at zero usage. Colours are
+    // keyed by identity so each chart can look its apps' colours up directly.
+    let proc_ordered: Vec<(String, String, f64, u64, u64)> = {
+        let mut orders = state.segment_orders.borrow_mut();
+        apply_segment_order(
+            &mut orders.entry("Processor".into()).or_default(),
+            &user_apps,
+            |a| a.1,
+        )
     };
-    let user_identities: Vec<String> = user_apps.iter().map(|(id, ..)| id.clone()).collect();
-    // US-013: stable colour per user application identity.
+    let mem_ordered: Vec<(String, String, f64, u64, u64)> = {
+        let mut orders = state.segment_orders.borrow_mut();
+        apply_segment_order(
+            &mut orders.entry("Memory".into()).or_default(),
+            &user_apps,
+            |a| a.2 as f64,
+        )
+    };
+    let disk_ordered: Vec<(String, String, f64, u64, u64)> = {
+        let mut orders = state.segment_orders.borrow_mut();
+        apply_segment_order(
+            &mut orders.entry("Storage".into()).or_default(),
+            &user_apps,
+            |a| a.3 as f64,
+        )
+    };
+    let proc_ids: Vec<String> = proc_ordered.iter().map(|(id, ..)| id.clone()).collect();
+    // Stable colour per user application identity (Processor order is the
+    // reference for assigning colours to new apps; existing colours are kept).
     let segment_colours = {
         let mut current = state.segment_colours.borrow().clone();
-        current.retain(|id, _| user_identities.iter().any(|i| i == id));
-        let assigned = assign_segment_colours(&current, &user_identities);
+        current.retain(|id, _| proc_ids.iter().any(|i| i == id));
+        let assigned = assign_segment_colours(&current, &proc_ids);
         *state.segment_colours.borrow_mut() = assigned.clone();
         assigned
     };
 
-    // Per-segment launch identities are computed after the charts are built
-    // (see identities_for_segments), because two different applications can
-    // share the same display label (e.g. two Chrome profiles both labelled
-    // "chrome"), so mapping by segment name is ambiguous.
-
-    let user_proc: Vec<(String, f64)> = user_apps
-        .iter()
-        .map(|(_, n, c, _, _)| (n.clone(), *c))
-        .collect();
-    // Smooth each user application's CPU over time so a single-app-pinned-core
-    // ("possibly stuck") detection is based on sustained usage, not one blip.
-    let smoothed_user_proc: Vec<(String, f64)> = {
+    // Smoothed CPU per app identity (Processor metric). Smoother state is per
+    // app, so iteration order doesn't change the result.
+    let smoothed_cpu: HashMap<String, f64> = {
         let mut sm = state.smoothers.borrow_mut();
-        user_proc
-            .iter()
-            .map(|(name, cpu)| {
-                let key = format!("Processor:{name}");
-                let smoother = sm.entry(key).or_insert_with(|| Smoother::new(5));
-                let smoothed = smoother.push(*cpu).unwrap_or(*cpu);
-                (name.clone(), smoothed)
-            })
-            .collect()
+        let mut map = HashMap::new();
+        for (id, name, cpu, _, _) in &proc_ordered {
+            let key = format!("Processor:{name}");
+            let smoother = sm.entry(key).or_insert_with(|| Smoother::new(5));
+            let smoothed = smoother.push(*cpu).unwrap_or(*cpu);
+            map.insert(id.clone(), smoothed);
+        }
+        map
     };
-    // Memory is expressed as a percentage of total system RAM.
-    let user_mem: Vec<(String, f64, u64)> = user_apps
+    // Assign each chart's User segments their stable colour by identity: the
+    // n-th User segment corresponds to the n-th id in that chart's order.
+    let colour_by_identity =
+        |segments: &mut Vec<crate::core::model::Segment>,
+         ids: &[String],
+         colours: &HashMap<String, (f64, f64, f64)>| {
+            let mut next = 0usize;
+            for seg in segments.iter_mut() {
+                if seg.category == ProcessCategory::User {
+                    if let Some(id) = ids.get(next) {
+                        seg.colour = colours.get(id).copied();
+                    }
+                    next += 1;
+                }
+            }
+        };
+
+    // Per-chart User lists, in that chart's metric order.
+    let proc_user: Vec<(String, f64)> = proc_ordered
         .iter()
-        .map(|(_, n, _, m, _)| {
+        .map(|(id, n, c, _, _)| (n.clone(), *smoothed_cpu.get(id).unwrap_or(c)))
+        .collect();
+    let mem_user: Vec<(String, f64, u64)> = mem_ordered
+        .iter()
+        .map(|(id, n, _, m, _)| {
             let pct = if mem_denom_kb > 0 {
                 (*m as f64 / mem_denom_kb as f64) * 100.0
             } else {
@@ -893,30 +928,20 @@ fn rebuild_charts(state: &mut AppState) {
             (n.clone(), pct, *m)
         })
         .collect();
-    let user_disk: Vec<(String, u64)> = user_apps
+    let disk_user: Vec<(String, u64)> = disk_ordered
         .iter()
-        .map(|(_, n, _, _, d)| (n.clone(), *d))
+        .map(|(id, n, _, _, d)| (n.clone(), *d))
         .collect();
-    // Assign each chart's user segment its stable colour (US-013).
-    let colour_user_segments = |segments: &mut Vec<crate::core::model::Segment>| {
-        let mut next = 0usize;
-        for seg in segments.iter_mut() {
-            if seg.category == ProcessCategory::User {
-                if let Some(id) = user_identities.get(next) {
-                    seg.colour = segment_colours.get(id).copied();
-                }
-                next += 1;
-            }
-        }
-    };
+    let mem_ids: Vec<String> = mem_ordered.iter().map(|(id, ..)| id.clone()).collect();
+    let disk_ids: Vec<String> = disk_ordered.iter().map(|(id, ..)| id.clone()).collect();
 
     let total_cpu: f64 = processes.iter().map(|p| p.cpu_percent).sum();
 
-    let mut proc_segments = build_segments(&smoothed_user_proc, sys_cpu, bg_cpu, total_cpu);
-    colour_user_segments(&mut proc_segments);
+    let mut proc_segments = build_segments(&proc_user, sys_cpu, bg_cpu, total_cpu);
+    colour_by_identity(&mut proc_segments, &proc_ids, &segment_colours);
     let mut mem_segments =
-        build_mem_segments(&user_mem, sys_mem as f64, bg_mem as f64, mem_denom_kb);
-    colour_user_segments(&mut mem_segments);
+        build_mem_segments(&mem_user, sys_mem as f64, bg_mem as f64, mem_denom_kb);
+    colour_by_identity(&mut mem_segments, &mem_ids, &segment_colours);
 
     let mut charts = state.charts.borrow_mut();
     charts.clear();
@@ -962,12 +987,12 @@ fn rebuild_charts(state: &mut AppState) {
         state.scanner.disk_saturation_bps().max(1),
     );
     let mut disk_segments = build_disk_segments(
-        &user_disk,
+        &disk_user,
         storage.sys_bps as f64,
         bg_disk as f64,
         storage.threshold_bps as f64,
     );
-    colour_user_segments(&mut disk_segments);
+    colour_by_identity(&mut disk_segments, &disk_ids, &segment_colours);
     charts.push(PieChartData {
         title: "Storage".into(),
         description: "How busy your storage devices are saving and loading data. Apps share storage device(s).".into(),
@@ -1019,19 +1044,24 @@ fn rebuild_charts(state: &mut AppState) {
     }
 
     // Persist per-segment launch identities (by chart and segment index) for
-    // the Application properties hit-test. User segments appear in the same
-    // order as `user_apps` in every chart.
-    let user_identities: Vec<String> = user_apps
-        .iter()
-        .map(|(li, _, _, _, _)| li.clone())
-        .collect();
+    // the Application properties hit-test. Each chart's User segments appear in
+    // that chart's own metric order, so identities are mapped per chart.
     let mut seg_ids: HashMap<String, Vec<Option<String>>> = HashMap::new();
-    for chart in charts.iter() {
-        seg_ids.insert(
-            chart.title.clone(),
-            identities_for_segments(&chart.segments, &user_identities),
-        );
-    }
+    let identity_list = |ordered: &[(String, String, f64, u64, u64)]| -> Vec<String> {
+        ordered.iter().map(|(id, ..)| id.clone()).collect()
+    };
+    seg_ids.insert(
+        "Processor".to_string(),
+        identities_for_segments(&charts[0].segments, &identity_list(&proc_ordered)),
+    );
+    seg_ids.insert(
+        "Memory".to_string(),
+        identities_for_segments(&charts[1].segments, &identity_list(&mem_ordered)),
+    );
+    seg_ids.insert(
+        "Storage".to_string(),
+        identities_for_segments(&charts[2].segments, &identity_list(&disk_ordered)),
+    );
     *state.segment_identities.borrow_mut() = seg_ids;
 }
 
@@ -1465,24 +1495,44 @@ pub fn assign_segment_colours(
 /// * Applications that are momentarily absent keep their slot: they are
 ///   returned with zero usage (so their wedge is empty but position/colour
 ///   are retained when they return).
+/// Update a persistent per-chart user-application order (US-013) with the
+/// applications currently present and return the ordered list with their usage
+/// values.
+///
+/// * Existing applications keep their position.
+/// * New applications are appended in `metric` order (descending), tiebreaker
+///   display_name ascending, then identity, so existing applications don't
+///   move. On a fresh start (empty order) every app is new and the whole User
+///   category is sorted by the chart's metric.
+/// * Applications that are momentarily absent keep their slot: they are
+///   returned with zero usage (so their wedge is empty but position/colour
+///   are retained when they return).
+///
+/// `metric` is the per-app usage value for the chart being drawn: CPU
+/// (`t.1`) for Processor, memory RSS KB (`t.2`) for Memory, and disk I/O
+/// (`t.3`) for Storage.
 pub fn apply_segment_order(
     order: &mut Vec<(String, String)>,
     apps: &HashMap<String, (String, f64, u64, u64)>,
+    metric: impl Fn(&(String, f64, u64, u64)) -> f64,
 ) -> Vec<(String, String, f64, u64, u64)> {
     let mut new_ids: Vec<String> = apps
         .keys()
         .filter(|id| !order.iter().any(|(i, _)| i == *id))
         .cloned()
         .collect();
-    // New apps (and, on a fresh start, all apps) are appended in the User
-    // category sorted by memory descending, tiebreaker display_name ascending,
-    // then identity. Existing slots are never moved by this sort.
+    // New apps (and, on a fresh start, all apps) are appended sorted by the
+    // chart's metric descending, tiebreaker display_name ascending, then
+    // identity. Existing slots are never moved by this sort.
     new_ids.sort_by(|a, b| {
-        let ma = apps.get(a).map(|t| t.2).unwrap_or(0);
-        let mb = apps.get(b).map(|t| t.2).unwrap_or(0);
+        let ma = metric(apps.get(a).unwrap());
+        let mb = metric(apps.get(b).unwrap());
         let na = apps.get(a).map(|t| t.0.clone()).unwrap_or_default();
         let nb = apps.get(b).map(|t| t.0.clone()).unwrap_or_default();
-        mb.cmp(&ma).then(na.cmp(&nb)).then(a.cmp(b))
+        mb.partial_cmp(&ma)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(na.cmp(&nb))
+            .then(a.cmp(b))
     });
     for id in new_ids {
         let name = apps[&id].0.clone();
@@ -2733,7 +2783,7 @@ mod tests {
             ("mid", "mid", 3.0, 50),
         ]);
         let mut order = Vec::new();
-        let ordered = apply_segment_order(&mut order, &now);
+        let ordered = apply_segment_order(&mut order, &now, |a| a.2 as f64);
         let user: Vec<(String, f64)> = ordered
             .iter()
             .map(|(_, n, c, _, _)| (n.clone(), *c))
@@ -3260,13 +3310,13 @@ mod tests {
         // memory-sorted order is chrome, kilo.
         let first = apps(&[("chrome", "chrome", 50.0, 20), ("kilo", "kilo", 5.0, 10)]);
         let mut order = Vec::new();
-        let r1 = apply_segment_order(&mut order, &first);
+        let r1 = apply_segment_order(&mut order, &first, |a| a.2 as f64);
         let ids1: Vec<&str> = r1.iter().map(|a| a.0.as_str()).collect();
         assert_eq!(ids1, vec!["chrome", "kilo"]);
 
         // Refresh 2: CPU usage swapped (memory unchanged) — order must not move.
         let second = apps(&[("chrome", "chrome", 1.0, 20), ("kilo", "kilo", 90.0, 10)]);
-        let r2 = apply_segment_order(&mut order, &second);
+        let r2 = apply_segment_order(&mut order, &second, |a| a.2 as f64);
         let ids2: Vec<&str> = r2.iter().map(|a| a.0.as_str()).collect();
         assert_eq!(ids2, vec!["chrome", "kilo"]);
         assert_eq!(order.len(), 2);
@@ -3280,10 +3330,42 @@ mod tests {
             ("zed", "zed", 5.0, 20),
             ("alpha", "alpha", 5.0, 20),
         ]);
-        let out = apply_segment_order(&mut order, &now);
+        let out = apply_segment_order(&mut order, &now, |a| a.2 as f64);
         let ids: Vec<&str> = out.iter().map(|a| a.0.as_str()).collect();
         // Existing stays first; new ones appended in deterministic name order.
         assert_eq!(ids, vec!["chrome", "alpha", "zed"]);
+    }
+
+    #[test]
+    fn apply_segment_order_per_chart_uses_that_chart_metric() {
+        // Same apps, different per-chart metrics => different orders, and each
+        // is stable (slots preserved) on the next refresh.
+        let mut apps: HashMap<String, (String, f64, u64, u64)> = HashMap::new();
+        apps.insert("cpu_heavy".into(), ("cpu_heavy".into(), 90.0, 10, 0));
+        apps.insert("mem_heavy".into(), ("mem_heavy".into(), 5.0, 1000, 0));
+        apps.insert("disk_heavy".into(), ("disk_heavy".into(), 5.0, 50, 500));
+
+        let mut proc_order = Vec::new();
+        let proc = apply_segment_order(&mut proc_order, &apps, |a| a.1);
+        let proc_ids: Vec<&str> = proc.iter().map(|a| a.0.as_str()).collect();
+        assert_eq!(proc_ids, vec!["cpu_heavy", "disk_heavy", "mem_heavy"]); // CPU desc
+
+        let mut mem_order = Vec::new();
+        let mem = apply_segment_order(&mut mem_order, &apps, |a| a.2 as f64);
+        let mem_ids: Vec<&str> = mem.iter().map(|a| a.0.as_str()).collect();
+        assert_eq!(mem_ids, vec!["mem_heavy", "disk_heavy", "cpu_heavy"]); // RSS desc
+
+        let mut disk_order = Vec::new();
+        let disk = apply_segment_order(&mut disk_order, &apps, |a| a.3 as f64);
+        let disk_ids: Vec<&str> = disk.iter().map(|a| a.0.as_str()).collect();
+        assert_eq!(disk_ids, vec!["disk_heavy", "cpu_heavy", "mem_heavy"]); // disk desc
+
+        // Slots preserved on refresh: re-run with same ids, metric changed only
+        // for a NEW app should not move existing slots.
+        let mut proc_order2 = proc_order.clone();
+        let proc2 = apply_segment_order(&mut proc_order2, &apps, |a| a.1);
+        let proc2_ids: Vec<&str> = proc2.iter().map(|a| a.0.as_str()).collect();
+        assert_eq!(proc2_ids, proc_ids);
     }
 
     #[test]
@@ -3298,7 +3380,7 @@ mod tests {
             ("beta", "beta", 0.5, 50),
         ]);
         let mut order = Vec::new();
-        let out = apply_segment_order(&mut order, &now);
+        let out = apply_segment_order(&mut order, &now, |a| a.2 as f64);
         let ids: Vec<&str> = out.iter().map(|a| a.0.as_str()).collect();
         // mem 100: alpha before mike (name tiebreaker); then beta (50); zeta (5).
         assert_eq!(ids, vec!["alpha", "mike", "beta", "zeta"]);
@@ -3312,7 +3394,7 @@ mod tests {
         ];
         // kilo is not running this refresh.
         let now = apps(&[("chrome", "chrome", 1.0, 10)]);
-        let out = apply_segment_order(&mut order, &now);
+        let out = apply_segment_order(&mut order, &now, |a| a.2 as f64);
         let ids: Vec<&str> = out.iter().map(|a| a.0.as_str()).collect();
         assert_eq!(ids, vec!["chrome", "kilo"]);
         // Absent app gets zero usage (its wedge is empty) but keeps its slot.
