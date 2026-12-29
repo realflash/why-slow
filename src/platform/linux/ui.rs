@@ -6,7 +6,7 @@ use crate::platform::linux::proc::ProcessScanner;
 use gdk4 as gdk;
 use gtk4::{prelude::*, Application, ApplicationWindow, DrawingArea, GestureClick};
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 pub struct AppState {
@@ -1777,54 +1777,25 @@ fn draw_pie_chart(
                                // remainder can be placed without overlap. Without this the
                                // greedy placer runs out of room and piles labels on top of
                                // each other at the bottom of the canvas.
-                let sweep_map: HashMap<usize, f64> = wedge_angles(chart)
-                    .iter()
-                    .map(|&(idx, _, sw)| (idx, sw))
-                    .collect();
-                let items: Vec<(usize, f64, f64)> = side
-                    .iter()
-                    .map(|it| (it.0, it.4, *sweep_map.get(&it.0).unwrap_or(&0.0)))
-                    .collect();
-                let box_h = |h: f64| h + 2.0 * pad;
+                               // Distribute labels evenly across the available vertical space
+                               // in wedge order instead of clustering at wedge positions. This
+                               // maximises label visibility; leader lines still connect each
+                               // label to its wedge.
+                let gap = 2.0;
                 let available = height - 2.0 * margin;
-                let mut hidden: HashSet<usize> = HashSet::new();
-                loop {
-                    let kept: Vec<(usize, f64, f64)> = items
-                        .iter()
-                        .copied()
-                        .filter(|it| !hidden.contains(&it.0))
-                        .collect();
-                    let need: f64 = kept.iter().map(|it| box_h(it.1)).sum::<f64>()
-                        + 2.0 * (kept.len().saturating_sub(1)) as f64;
-                    if need <= available || kept.len() <= 1 {
-                        break;
-                    }
-                    let victim = kept
-                        .iter()
-                        .min_by(|a, b| {
-                            a.2.partial_cmp(&b.2)
-                                .unwrap_or(std::cmp::Ordering::Equal)
-                                .then(a.0.cmp(&b.0))
-                        })
-                        .copied()
-                        .unwrap();
-                    hidden.insert(victim.0);
-                    let name = side
-                        .iter()
-                        .find(|it| it.0 == victim.0)
-                        .map(|it| it.2.clone())
-                        .unwrap_or_default();
-                    log::debug!(
-                        "label '{name}': HIDDEN (overflow: {} labels need {:.0}px, only {:.0}px available); hiding smallest-sweep",
-                        kept.len(),
-                        need,
-                        available
-                    );
-                }
+                let kept_count = side.len();
+                let total_h: f64 = side
+                    .iter()
+                    .map(|(_, _, _, h, _, _, _)| h + 2.0 * pad)
+                    .sum::<f64>();
+                let total_need = total_h + gap * kept_count.saturating_sub(1) as f64;
+                let spread_gap = if kept_count > 1 && total_need < available {
+                    gap + (available - total_need) / (kept_count - 1) as f64
+                } else {
+                    gap
+                };
+                let mut cursor = margin;
                 for (i, wedge_y, label, w, h, xb, yb) in side.iter() {
-                    if hidden.contains(i) {
-                        continue;
-                    }
                     let identity = identities.get(*i).and_then(|o| o.clone());
 
                     let x = if align_left {
@@ -1835,52 +1806,27 @@ fn draw_pie_chart(
                         stack_line_x_right - xb - w
                     };
 
-                    // Default: label vertically centred on its wedge's midpoint.
-                    // Baseline is at y + h/4, text occupies [y + h/4 + yb, y + h/4 + yb + h].
-                    let mut y = wedge_y - h / 2.0;
+                    // Place label at the next slot, stacking downward in wedge order.
+                    // Evenly spaced across the canvas when there is room; compacted
+                    // from the top when not. Never placed above a previous label, so
+                    // the stack stays monotonic and in wedge order.
+                    let bh = h + 2.0 * pad;
+                    let box_top = cursor;
+                    if box_top + bh > height - margin {
+                        log::debug!(
+                            "label '{label}': HIDDEN — no vertical room (box_top={box_top:.1}, box_bottom={:.1}, max={:.1})",
+                            box_top + bh,
+                            height - margin
+                        );
+                        continue;
+                    }
                     let side_tag = if align_left { "L" } else { "R" };
                     log::debug!(
-                        "label '{label}' (idx {i}, side {side_tag} wedge_y={wedge_y:.1}, h={h:.1}, yb={yb:.1}): initial y={y:.1}"
+                        "label '{label}' (idx {i}, side {side_tag} wedge_y={wedge_y:.1}, h={h:.1}, yb={yb:.1}): box_top={box_top:.1}"
                     );
-                    // Place labels in wedge order, never above the previous box.
-                    // Try the wedge-centred position clamped down to stay below the
-                    // previous box; if it falls off the bottom of the canvas, compact
-                    // it directly below the previous box. Hide only when the stack is
-                    // genuinely full below the previous box. This keeps the stack
-                    // monotonic (no label can end up above an earlier one) and avoids
-                    // the DOWN/UP oscillation that previously reversed label order.
-                    let bh = h + 2.0 * pad;
-                    let max_bt = (height - margin - bh).max(margin);
-                    let min_top =
-                        (placed.last().map(|&(_, pb)| pb).unwrap_or(margin) + 2.0).max(margin);
-                    if min_top > max_bt {
-                        log::debug!(
-                            "label '{label}': HIDDEN — stack full below previous box (min_top={min_top:.1} > max_box_top={max_bt:.1})"
-                        );
-                        continue;
-                    }
-                    let mut box_top = (y + h / 4.0 + *yb - pad).max(min_top);
-                    if box_top > max_bt {
-                        // Desired position is below the canvas: compact below previous.
-                        box_top = min_top;
-                    }
-                    y = box_top - h / 4.0 - *yb + pad;
-                    let final_box_top = y + h / 4.0 + *yb - pad;
-                    let final_box_bottom = final_box_top + bh;
-                    let overlaps_now: Vec<(f64, f64)> = placed
-                        .iter()
-                        .copied()
-                        .filter(|(pt, pb)| {
-                            final_box_top < *pb + 2.0 && final_box_bottom + 2.0 > *pt
-                        })
-                        .collect();
-                    if !overlaps_now.is_empty() {
-                        log::debug!(
-                            "label '{label}': HIDDEN — placement/clamp overlaps {} box(es) at box_top={final_box_top:.1}",
-                            overlaps_now.len()
-                        );
-                        continue;
-                    }
+                    let mut y = box_top - h / 4.0 - *yb + pad;
+                    let final_box_top = box_top;
+                    let final_box_bottom = box_top + bh;
                     log::debug!(
                         "label '{label}': FINAL y={y:.1} box_top={final_box_top:.1} box_bottom={final_box_bottom:.1} size=({w:.1}x{h:.1}) overlaps_with=[] (of {} placed)",
                         placed.len()
@@ -1933,6 +1879,7 @@ fn draw_pie_chart(
                     label_boxes.push((rect, identity));
 
                     placed.push((text_top - pad, text_bottom + pad));
+                    cursor = box_top + bh + spread_gap;
                 }
                 // Summary of every placed box on this side and pairwise overlaps.
                 log::debug!(
