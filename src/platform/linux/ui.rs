@@ -919,7 +919,7 @@ fn rebuild_charts(state: &mut AppState) {
         .collect();
     let mem_user: Vec<(String, f64, u64)> = mem_ordered
         .iter()
-        .map(|(id, n, _, m, _)| {
+        .map(|(_id, n, _, m, _)| {
             let pct = if mem_denom_kb > 0 {
                 (*m as f64 / mem_denom_kb as f64) * 100.0
             } else {
@@ -930,7 +930,7 @@ fn rebuild_charts(state: &mut AppState) {
         .collect();
     let disk_user: Vec<(String, u64)> = disk_ordered
         .iter()
-        .map(|(id, n, _, _, d)| (n.clone(), *d))
+        .map(|(_id, n, _, _, d)| (n.clone(), *d))
         .collect();
     let mem_ids: Vec<String> = mem_ordered.iter().map(|(id, ..)| id.clone()).collect();
     let disk_ids: Vec<String> = disk_ordered.iter().map(|(id, ..)| id.clone()).collect();
@@ -1777,55 +1777,89 @@ fn draw_pie_chart(
                     // Default: label vertically centred on its wedge's midpoint.
                     // Baseline is at y + h/4, text occupies [y + h/4 + yb, y + h/4 + yb + h].
                     let mut y = wedge_y - h / 2.0;
+                    let side_tag = if align_left { "L" } else { "R" };
+                    log::debug!(
+                        "label '{label}' (idx {i}, side {side_tag} wedge_y={wedge_y:.1}, h={h:.1}, yb={yb:.1}): initial y={y:.1}"
+                    );
 
                     // Shift down to avoid overlapping previously placed label boxes.
                     // Box bounds extend pad beyond text on each side, so overlap is
                     // checked on box bounds (not text bounds) to keep click targets
                     // from colliding.
                     let mut attempts = 0;
+                    let mut gave_up = false;
                     loop {
                         let text_top = y + h / 4.0 + *yb;
                         let text_bottom = text_top + h;
                         let box_top = text_top - pad;
                         let box_bottom = text_bottom + pad;
-                        let overlaps = placed
+                        let overlaps: Vec<(f64, f64)> = placed
                             .iter()
-                            .any(|(pt, pb)| box_top < *pb + 2.0 && box_bottom + 2.0 > *pt);
-                        if !overlaps {
+                            .copied()
+                            .filter(|(pt, pb)| box_top < *pb + 2.0 && box_bottom + 2.0 > *pt)
+                            .collect();
+                        if overlaps.is_empty() {
                             break;
                         }
-                        let max_pb = placed
-                            .iter()
-                            .filter(|(pt, pb)| box_top < *pb + 2.0 && box_bottom + 2.0 > *pt)
-                            .map(|(_, pb)| *pb)
-                            .fold(f64::MIN, f64::max);
+                        let max_pb = overlaps.iter().map(|(_, pb)| *pb).fold(f64::MIN, f64::max);
                         // To clear all overlapping boxes: text_top_new >= max_pb + 2.0 + pad
                         let text_top_down = max_pb + 2.0 + pad;
                         let box_bottom_down = text_top_down + h + pad;
                         if text_top_down > text_top && box_bottom_down < height - margin {
                             y = text_top_down - h / 4.0 - *yb;
+                            log::debug!(
+                                "label '{label}': shift DOWN -> y={y:.1} (box_top={:.1}, box_bottom={:.1}) clearing {} box(es), max_pb={max_pb:.1}",
+                                y + h / 4.0 + *yb - pad,
+                                y + h / 4.0 + *yb + h + pad,
+                                overlaps.len()
+                            );
                         } else {
-                            let min_pt = placed
-                                .iter()
-                                .filter(|(pt, pb)| box_top < *pb + 2.0 && box_bottom + 2.0 > *pt)
-                                .map(|(pt, _)| *pt)
-                                .fold(f64::MAX, f64::min);
+                            let min_pt =
+                                overlaps.iter().map(|(pt, _)| *pt).fold(f64::MAX, f64::min);
                             // To place above: text_top_new + h + pad <= min_pt - 2.0
                             let text_top_up = min_pt - 2.0 - h - pad;
                             let box_top_up = text_top_up - pad;
                             if text_top_up < text_top && box_top_up > margin {
                                 y = text_top_up - h / 4.0 - *yb;
+                                log::debug!(
+                                    "label '{label}': shift UP -> y={y:.1} (box_top={:.1}, box_bottom={:.1}) clearing {} box(es), min_pt={min_pt:.1}",
+                                    y + h / 4.0 + *yb - pad,
+                                    y + h / 4.0 + *yb + h + pad,
+                                    overlaps.len()
+                                );
                             } else {
+                                log::debug!(
+                                    "label '{label}': GAVE UP shifting (no space; min_pt={min_pt:.1}, margin={margin:.1}, height={height:.1})"
+                                );
+                                gave_up = true;
                                 break;
                             }
                         }
                         attempts += 1;
                         if attempts > 100 {
+                            log::debug!(
+                                "label '{label}': GAVE UP at 100 iterations (last y={y:.1}, overlaps={} boxes)",
+                                overlaps.len()
+                            );
+                            gave_up = true;
                             break;
                         }
                     }
                     // Clamp to drawing area, keeping margin on all sides.
                     y = y.max(margin).min((height - h - margin).max(margin));
+                    let final_box_top = y + h / 4.0 + *yb - pad;
+                    let final_box_bottom = y + h / 4.0 + *yb + h + pad;
+                    let overlaps_now: Vec<(f64, f64)> = placed
+                        .iter()
+                        .copied()
+                        .filter(|(pt, pb)| {
+                            final_box_top < *pb + 2.0 && final_box_bottom + 2.0 > *pt
+                        })
+                        .collect();
+                    log::debug!(
+                        "label '{label}': FINAL y={y:.1} box_top={final_box_top:.1} box_bottom={final_box_bottom:.1} size=({w:.1}x{h:.1}) gave_up={gave_up} overlaps_with={overlaps_now:?} (of {} placed)",
+                        placed.len()
+                    );
 
                     // Leader line from the label edge nearest the pie to the wedge
                     // midpoint on the circumference.
@@ -1874,8 +1908,27 @@ fn draw_pie_chart(
                     label_boxes.push((rect, identity));
 
                     placed.push((text_top - pad, text_bottom + pad));
-
-                    placed.push((y + h / 4.0 + *yb, y + h / 4.0 + *yb + h));
+                }
+                // Summary of every placed box on this side and pairwise overlaps.
+                log::debug!(
+                    "=== stacked labels ({}) done: {} boxes ===",
+                    if align_left { "left" } else { "right" },
+                    placed.len()
+                );
+                for (n, &(bt, bb)) in placed.iter().enumerate() {
+                    let overlapping_with: Vec<usize> = placed
+                        .iter()
+                        .enumerate()
+                        .filter(|&(m, &(ot, ob))| m != n && bt < ob + 2.0 && bb + 2.0 > ot)
+                        .map(|(m, _)| m)
+                        .collect();
+                    log::debug!(
+                        "  box[{n}]: top={bt:.1} bottom={bb:.1} overlaps_boxes={overlapping_with:?}",
+                        n = n,
+                        bt = bt,
+                        bb = bb,
+                        overlapping_with = overlapping_with
+                    );
                 }
             };
 
